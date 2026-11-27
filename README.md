@@ -18,6 +18,21 @@ Un docente de Matemáticas de secundaria que enseña ecuaciones de primer grado 
 * **Beneficiario:** Estudiante (recibe apoyo sobre el concepto específico que necesita reforzar, sin ser etiquetado).
 * **Usuario secundario:** Coordinador académico (tendencias agregadas por curso/unidad, sin rankings individuales sensibles).
 
+## Evidencia
+
+### 1. Evidencia institucional y académica que sustenta el problema y enfoque
+* **Carga docente y diversidad en el aula:** *OECD (2025), Results from TALIS 2024: The Demands of Teaching* y *OECD (2023), Digital Education Outlook* documentan las demandas de tiempo docente y la necesidad de herramientas digitales interoperables que apoyen la labor pedagógica.
+* **Minería de respuestas abiertas y patrones de error:** *Michalenko et al. (2017), Data-Mining Textual Responses to Uncover Misconception Patterns* demuestra que analizar respuestas abiertas para identificar patrones de errores conceptuales es una línea técnica viable.
+* **Supervisión humana y uso responsable de IA:** *UNESCO (2023), Guidance for Generative AI in Education and Research* respalda nuestro principio de que la IA solo propone hipótesis y el docente siempre revisa y decide.
+
+*(Nota metodológica: estas fuentes sustentan el problema y la viabilidad del enfoque; no afirman validación empírica previa de FALLARAÍZ).*
+
+### 2. Cómo maneja la evidencia el producto (trazabilidad)
+Cada patrón mostrado al docente se construye exclusivamente a partir de **evidencia observable** en las respuestas procesadas:
+* **Lenguaje basado en evidencia:** el sistema reporta *patrón observado*, *hipótesis pedagógica*, *confianza orientativa* y *limitaciones* (nunca afirma causalidad definitiva ni etiqueta al estudiante).
+* **Ejemplo trazable:** ante la pregunta `Desarrolla 3(x + 2)`, respuestas repetidas como `3x + 2` se agrupan bajo `ERR-DIST-PARTIAL` (*Distribución incompleta*), mostrando los fragmentos exactos y los códigos seudónimos (`E01–E30`) que respaldan el patrón.
+* **Abstención verificable:** si una respuesta está vacía o es ambigua, se clasifica como `ERR-INSUFFICIENT-EVIDENCE` en lugar de inventar un diagnóstico.
+
 ## Alcance MVP
 
 * **Materia y unidad:** Matemáticas — Álgebra inicial y ecuaciones de primer grado.
