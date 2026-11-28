@@ -169,12 +169,28 @@
   .tab i { font-size: 1.08rem; }
 
   .dashboard-hero {
-    min-height: 0; display: flex; justify-content: space-between; align-items: center; gap: 1rem; position: relative; overflow: hidden;
-    padding: .95rem 1.25rem; border: 1px solid #2562AE; border-radius: var(--radius); isolation: isolate;
-    background: linear-gradient(125deg, #1E4F8A 0%, #2E72C6 52%, #119F79 100%); color: #ffffff;
-    box-shadow: 0 6px 20px rgba(30, 79, 138, .16);
+    min-height: 0; display: flex; justify-content: space-between; align-items: center; gap: .85rem; position: relative; overflow: hidden;
+    padding: .95rem 1.05rem; border: 1px solid #163C68; border-radius: var(--radius); isolation: isolate;
+    background: linear-gradient(125deg, #1A467A 0%, #2E72C6 100%); color: #ffffff;
+    box-shadow: 0 3px 10px rgba(15, 34, 62, .12);
+    transition: background .2s ease, border-color .2s ease;
   }
-  .hero-copy { max-width: 620px; z-index: 1; }
+  .dashboard-hero.course-theme-0 { background: linear-gradient(125deg, #1A467A 0%, #2E72C6 100%); border-color: #163C68; }
+  .dashboard-hero.course-theme-1 { background: linear-gradient(125deg, #0B6E54 0%, #119F79 100%); border-color: #095C46; }
+  .dashboard-hero.course-theme-2 { background: linear-gradient(125deg, #9C5E05 0%, #CF830A 100%); border-color: #875004; }
+  .dashboard-hero.course-theme-3 { background: linear-gradient(125deg, #A43854 0%, #CC5873 100%); border-color: #8E2F48; }
+  .dashboard-hero.course-theme-4 { background: linear-gradient(125deg, #1B5E8A 0%, #3A8FC4 100%); border-color: #164E73; }
+  .hero-main { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 1rem; z-index: 1; }
+  .hero-nav-btn {
+    z-index: 1; flex: none; display: grid; place-items: center;
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, .5);
+    background: rgba(15, 34, 62, .24); color: #ffffff;
+    font-size: 1.05rem; transition: background .15s ease, border-color .15s ease;
+  }
+  .hero-nav-btn:hover:not(:disabled) { background: rgba(15, 34, 62, .42); border-color: #ffffff; }
+  .hero-nav-btn:disabled { opacity: .35; cursor: default; }
+  .hero-copy { max-width: 620px; min-width: 0; z-index: 1; }
   .hero-label { display: inline-flex; align-items: center; gap: .45rem; color: #D8EEFF; font-weight: 600; margin-bottom: .35rem; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
   .hero-copy h2 { color: #ffffff; font-size: clamp(1.25rem, 2vw, 1.55rem); letter-spacing: -.03em; font-weight: 600; }
   .hero-copy p { color: #E4F2FD; margin: .25rem 0 .7rem; font-size: .86rem; }
@@ -199,7 +215,15 @@
   .hero-pattern span:nth-child(4) { top: 8%; right: 46%; width: 9%; }
 
   .metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .85rem; }
-  .metric { padding: .75rem .95rem .6rem; display: flex; flex-direction: column; gap: .5rem; }
+  .metric { padding: .75rem .95rem .6rem; display: flex; flex-direction: column; gap: .5rem; box-shadow: none; }
+  .metric-green { background: #F4FBF8; border: 1.5px solid #8CCBB9; border-left: 4px solid #119F79; }
+  .metric-green .metric-footer { border-top-color: #D2ECE4; }
+  .metric-blue { background: #F4F8FD; border: 1.5px solid #96BCE4; border-left: 4px solid #2E72C6; }
+  .metric-blue .metric-footer { border-top-color: #D3E3F5; }
+  .metric-amber { background: #FEFBF2; border: 1.5px solid #E5C17A; border-left: 4px solid #D4880A; }
+  .metric-amber .metric-footer { border-top-color: #F3E2BA; }
+  .metric-purple { background: #FDF5F7; border: 1.5px solid #E3A7B5; border-left: 4px solid #CC5873; }
+  .metric-purple .metric-footer { border-top-color: #F3D4DC; }
   .metric-top { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
   .metric-meta { text-align: right; min-width: 0; }
   .metric-icon {
@@ -556,7 +580,8 @@
     .topbar { min-height: 49px; padding-block: .44rem; }
     .breadcrumbs > span, .breadcrumbs > i { display: none; }
     .workspace-body { padding-top: 1.25rem; padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
-    .dashboard-hero { flex-direction: column; padding: 1.15rem; }
+    .dashboard-hero { padding: 1rem .9rem; gap: .6rem; }
+    .hero-main { flex-direction: column; align-items: flex-start; gap: .6rem; }
     .hero-course { align-self: stretch; }
     .cards-grid, .finding-body, .reinforcement-grid, .progress-rows-grid { grid-template-columns: 1fr; }
     .chat-compose { grid-template-columns: 1fr; }

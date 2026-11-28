@@ -38,7 +38,16 @@ export function Dashboard() {
   const [classId, setClassId] = useState('')
   const [tab, setTab] = useState<'recent' | 'reviews'>('recent')
   const courseList = courses.data ?? []
-  const selected = courseList.find(course => course.id === classId) ?? courseList[0]
+  const matchedIndex = courseList.findIndex(course => course.id === classId)
+  const selectedIndex = matchedIndex >= 0 ? matchedIndex : 0
+  const selected = courseList[selectedIndex]
+  const canCycle = courseList.length > 1
+  function stepCourse(delta: number) {
+    if (!courseList.length) return
+    const next = (selectedIndex + delta + courseList.length) % courseList.length
+    setClassId(courseList[next].id)
+  }
+  const courseTheme = `course-theme-${selectedIndex % 5}`
   const scoped = (assessments.data ?? []).filter(exam => exam.class_id === selected?.id)
   const active = scoped.find(exam => exam.status === 'published' && !exam.baseline_assessment_id) ?? scoped[0]
   const activeId = active?.id ?? ''
@@ -57,22 +66,29 @@ export function Dashboard() {
     <PageTitle title="Resumen del aula"
       action={<ButtonLink to="/evaluaciones/nueva" icon="plus">Nueva evaluación</ButtonLink>} />
     <ErrorBox error={courses.error ?? assessments.error ?? submissions.error ?? diagnosis.error} />
-    <section className="dashboard-hero" aria-label="Evaluación activa">
+    <section className={`dashboard-hero ${courseTheme}`} aria-label="Curso seleccionado">
       <div className="hero-pattern" aria-hidden="true"><span /><span /><span /><span /></div>
-      <div className="hero-copy">
-        <span className="hero-label"><Icon name="target" /> Evaluación activa</span>
-        <h2>{active?.title ?? 'Organiza tu próxima evaluación'}</h2>
-        <p>{active ? [active.topic, active.level].join(' · ') : 'Configura preguntas y rúbricas para empezar a recoger evidencias.'}</p>
+      <button type="button" className="hero-nav-btn" aria-label="Curso anterior" disabled={!canCycle} onClick={() => stepCourse(-1)}>
+        <Icon name="caret-left" />
+      </button>
+      <div className="hero-main">
+        <div className="hero-copy">
+          <span className="hero-label"><Icon name="users-three" /> {courseList.length ? `Curso ${selectedIndex + 1} de ${courseList.length}` : 'Cursos del aula'}</span>
+          <h2>{selected?.name ?? 'Organiza tu primer curso'}</h2>
+          <p>{selected ? [selected.subject, active ? `Evaluación activa: ${active.title}` : 'Sin evaluaciones aún'].filter(Boolean).join(' · ') : 'Crea un curso para empezar a registrar estudiantes y evaluaciones.'}</p>
+        </div>
+        <div className="hero-right">
+          {selected ? <ButtonLink to={`/evaluaciones?curso=${encodeURIComponent(selected.id)}`}
+            variant="light" icon="clipboard-text">Ver evaluaciones</ButtonLink> :
+            <ButtonLink to="/cursos" variant="light" icon="plus">Crear curso</ButtonLink>}
+        </div>
       </div>
-      <div className="hero-right">
-        <CourseSelect courses={courseList} value={selected?.id ?? ''} onChange={setClassId} />
-        {active ? <ButtonLink to={examPath(active.id, active.status === 'published' ? 'entregas' : 'configuracion')}
-          variant="light" icon="clipboard-text">Abrir evaluación</ButtonLink> :
-          <ButtonLink to="/evaluaciones" variant="light" icon="clipboard-text">Ver evaluaciones</ButtonLink>}
-      </div>
+      <button type="button" className="hero-nav-btn" aria-label="Siguiente curso" disabled={!canCycle} onClick={() => stepCourse(1)}>
+        <Icon name="caret-right" />
+      </button>
     </section>
     <div className="metrics-grid">
-      {metrics.map(metric => <section className="surface metric" key={metric.name}>
+      {metrics.map(metric => <section className={`surface metric metric-${metric.color}`} key={metric.name}>
         <div className="metric-top">
           <span className={`metric-icon tone-${metric.color}`}><Icon name={metric.icon} /></span>
           <div className="metric-meta">

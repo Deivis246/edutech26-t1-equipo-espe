@@ -14,7 +14,7 @@ import { Progress } from './pages/progress'
 import type { Exam } from './types'
 
 const navigation = [
-  { to: '/', icon: 'squares-four', label: 'Resumen', shortLabel: 'Resumen' },
+  { to: '/', icon: 'squares-four', label: 'Resumen de aula', shortLabel: 'Resumen' },
   { to: '/evaluaciones', icon: 'clipboard-text', label: 'Evaluaciones', shortLabel: 'Pruebas' },
   { to: '/estudiantes', icon: 'user-circle', label: 'Estudiantes', shortLabel: 'Alumnos' },
   { to: '/cursos', icon: 'users-three', label: 'Cursos', shortLabel: 'Cursos' },
