@@ -1,10 +1,12 @@
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
 
 from . import assessments, comparison, diagnosis, n8n_callbacks, submissions
 from .access import teacher_access
-from .assessments import Config
+from .assessments import Config, DB
 from .config import get_settings
+from .models import Course
 
 
 def create_app() -> FastAPI:
@@ -18,6 +20,11 @@ def create_app() -> FastAPI:
     def health(config: Config):
         return {"status": "ok", "ai_mode": "demo" if config.demo_mock_ai else "provider",
                 "orchestrator": "n8n" if config.n8n_webhook_url else "local"}
+
+    @app.get("/health/ready")
+    def readiness(config: Config, db: DB):
+        db.scalar(select(Course.id).limit(1))
+        return health(config)
 
     public = APIRouter(prefix="/api", dependencies=[Depends(teacher_access)])
     for resource in (assessments, submissions, diagnosis, comparison):

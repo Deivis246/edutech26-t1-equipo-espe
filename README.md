@@ -101,17 +101,29 @@ Ver [arquitectura](docs/ARCHITECTURE.md) y [contratos de la API](docs/API_CONTRA
 * **Asignatura:** Matemáticas de secundaria (operaciones inversas, suma de fracciones, propiedad distributiva, traducción verbal-algebraica).
 * **Escala verificable:** 1 clase ficticia de **5 estudiantes**, **1 evaluación inicial de 4 ejercicios** (plantilla numerada con fotos claras) y **1 reevaluación enlazada**.
 
-## Ejecutar el backend local
+## Arranque rápido para el equipo
 
-Desde la raíz del repositorio, usa Python 3.12 o superior y una base PostgreSQL vacía para la demo. Los comandos siguientes usan PowerShell.
+Con Docker Desktop abierto (o Docker Engine con Compose), ejecuta desde la raíz del repositorio.
+
+```bash
+docker compose up --build
+```
+
+Abre el [panel docente local](http://127.0.0.1:5173) cuando los servicios estén listos. Compose instala las dependencias dentro de los contenedores, inicia PostgreSQL y FastAPI, y carga el curso ficticio y sus evaluaciones. Puedes entrar sin token docente. Esta demo procesa las entregas con FastAPI y usa el modo simulado para OCR.
+
+Si ya tenías Vite o FastAPI corriendo manualmente, deténlos con `Ctrl+C` antes de usar Compose para liberar los puertos `5173` y `8000`. Puedes usar `docker compose logs backend` para revisar el inicio. `docker compose down` detiene el entorno y conserva los datos en los volúmenes locales.
+
+## Arranque manual sin Docker
+
+Usa Python 3.12 o superior, Node.js 24 y un servidor PostgreSQL activo. Crea una base vacía llamada `fallaraiz` en PostgreSQL, por ejemplo desde pgAdmin o con `createdb -h 127.0.0.1 -U postgres fallaraiz` si el usuario `postgres` administra tu instalación. Los comandos siguientes se ejecutan desde la raíz en PowerShell.
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Completa `DATABASE_URL` en `.env` con la conexión a tu base de demo. Deja `DEMO_MOCK_AI=true` y `N8N_WEBHOOK_URL` vacío para probar el flujo local.
+Completa `DATABASE_URL` en el `.env` de la raíz con tu conexión, por ejemplo `postgresql://postgres:TU_CLAVE@127.0.0.1:5432/fallaraiz`. Deja `DEMO_API_TOKEN` y `N8N_WEBHOOK_URL` vacíos y `DEMO_MOCK_AI=true` para usar la demo local.
 
 ```powershell
 .\.venv\Scripts\python.exe -m database.init_demo --seed
@@ -133,6 +145,14 @@ npm run dev
 Abre `http://127.0.0.1:5173`. El panel consume la API real y usa los datos ficticios de PostgreSQL en modo demo. Abre una evaluación semilla, selecciona un estudiante en **Entregas** y pulsa **Usar respuestas de ejemplo** para recorrer el flujo. Si configuraste `DEMO_API_TOKEN`, introdúcelo desde el indicador de conexión del panel.
 
 Ejecuta `npm run build` dentro de `frontend/` para comprobar los tipos y generar la compilación. En desarrollo, Vite reenvía `/api` y `/health` a FastAPI. Para servir la compilación, configura esas rutas en el proxy de tu servidor o establece `VITE_API_BASE_URL` con la URL completa de la API antes de compilar. Configura también el retorno a `index.html` para las rutas del panel.
+
+### Diagnóstico de conexión
+
+| Qué ves | Qué revisar |
+| --- | --- |
+| `http://127.0.0.1:8000/health` no abre | Inicia FastAPI o, con Compose, ejecuta `docker compose logs backend`. |
+| `/health` abre y `/health/ready` devuelve `503` | Lee el mensaje. Puede faltar `DATABASE_URL`, el servidor PostgreSQL o la inicialización con `python -m database.init_demo --seed`. |
+| La API devuelve `401` | Revisa el token docente solo si configuraste `DEMO_API_TOKEN`. |
 
 ## Workflows n8n
 

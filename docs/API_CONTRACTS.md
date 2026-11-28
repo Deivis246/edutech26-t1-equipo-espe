@@ -1,5 +1,7 @@
 # Contratos REST de FALLARAÍZ
 
+`GET /health` indica si FastAPI está activo. `GET /health/ready` comprueba que también pueda consultar PostgreSQL y devuelve un mensaje de configuración con código `503` si la base no está disponible.
+
 FastAPI publica los esquemas y tipos en `/docs` y `/openapi.json`. Los IDs de evaluaciones, preguntas, entregas, análisis, hallazgos y grupos son UUID. Los estudiantes, cursos y habilidades usan códigos de texto. Si se configura `DEMO_API_TOKEN`, las rutas docentes requieren `Authorization: Bearer <token>`. Las rutas internas requieren la cabecera `x-internal-token`.
 
 ## Configuración de la evaluación

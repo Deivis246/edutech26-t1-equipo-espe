@@ -45,13 +45,15 @@ async function request(path: string, token: string, options: RequestInit = {}) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new ApiError(detailMessage(body?.detail) || `FastAPI devolvió el código ${response.status}.`, response.status)
+    const fallback = response.status === 500 ? 'El servidor no pudo completar la solicitud. Revisa la terminal de FastAPI.'
+      : `La API devolvió el código ${response.status}.`
+    throw new ApiError(detailMessage(body?.detail) || fallback, response.status)
   }
   return response
 }
 
 export async function getJson<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
-  const url = path === '/health' ? new URL('/health', new URL(apiBase, location.origin)).href : apiBase + path
+  const url = path.startsWith('/health') ? new URL(path, new URL(apiBase, location.origin)).href : apiBase + path
   const response = await request(url, token, { signal })
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw new ApiError('La respuesta de la API no es válida. Comprueba la URL del backend.')
@@ -101,7 +103,7 @@ export function useApi<T>(queryKey: readonly string[], path: string, options: {
   })
 }
 
-export const useHealth = () => useApi<Health>(['health'], '/health', { poll: () => 15000 })
+export const useHealth = () => useApi<Health>(['health'], '/health/ready', { poll: () => 15000 })
 export const useCourses = () => useApi<Course[]>(['courses'], '/classes')
 export const useSkills = () => useApi<Concept[]>(['skills'], '/skills')
 export const useStudents = (classId: string) => useApi<Student[]>(['students', classId], `/classes/${classId}/students`, { enabled: Boolean(classId) })

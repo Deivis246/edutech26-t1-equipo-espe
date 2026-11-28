@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useParams } from 'react-router'
 import { ApiError, useConnection, useCourses, useExam, useHealth } from './api'
 import { Badge, Brand, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, PageTitle, examPath } from './components'
@@ -27,11 +28,14 @@ function Shell() {
   const { pathname } = useLocation()
   const health = useHealth()
   const courses = useCourses()
+  const queryClient = useQueryClient()
   const { token, setToken } = useConnection()
   const [accessOpen, setAccessOpen] = useState(false)
   const inaccessible = courses.error instanceof ApiError && courses.error.status === 401
   const active = navigation.find(item => item.to !== '/' && pathname.startsWith(item.to)) ?? navigation[0]
   const connected = health.data && !health.isError
+  const unavailable = health.isError && !inaccessible
+  const databaseUnavailable = health.error instanceof ApiError && health.error.status === 503
   return <div className="app-shell">
     <aside className="sidebar">
       <Link to="/" className="brand-link" aria-label="FALLARAÍZ, inicio"><Brand /></Link>
@@ -52,10 +56,14 @@ function Shell() {
         <div className="breadcrumbs"><span>Espacio docente</span><Icon name="caret-right" /><strong>{active.label}</strong></div>
         <div className="top-actions">
           {connected && <span className="mode-label">{health.data?.ai_mode === 'demo' ? 'Modo demo' : 'Visión activa'}</span>}
-          <button className="connection" type="button" onClick={() => setAccessOpen(true)} title="Configurar acceso a FastAPI">
-            <span className={`status-dot ${connected && !inaccessible ? 'online' : ''}`} />
-            {inaccessible ? 'Acceso requerido' : connected ? 'API conectada' : health.isPending ? 'Comprobando API' : 'API sin conexión'}
-          </button>
+          {connected || inaccessible ?
+            <button className="connection" type="button" onClick={() => setAccessOpen(true)} title="Configurar acceso a FastAPI">
+              <span className={`status-dot ${inaccessible ? '' : 'online'}`} />
+              {inaccessible ? 'Acceso requerido' : 'API conectada'}
+            </button> :
+            <span className="connection"><span className="status-dot" />
+              {databaseUnavailable ? 'Base de datos no disponible' : health.isPending ? 'Comprobando API' : 'API sin conexión'}
+            </span>}
         </div>
       </header>
       <main className="workspace-body" id="contenido">
@@ -63,7 +71,12 @@ function Shell() {
           <Empty icon="lock-key" title="Conecta tu acceso docente" detail="Escribe el token configurado en FastAPI para ver las evaluaciones."
             action={<button className="button button-primary" onClick={() => setAccessOpen(true)}>Introducir token</button>} />
         </div>}
-        {!inaccessible && <Outlet />}
+        {unavailable && <section className="surface padded stack">
+          <ErrorBox error={health.error} />
+          <button type="button" className="button button-secondary" disabled={health.isFetching}
+            onClick={() => void queryClient.invalidateQueries()}><Icon name="arrow-clockwise" />Reintentar conexión</button>
+        </section>}
+        {!inaccessible && !unavailable && <Outlet />}
       </main>
     </div>
     {accessOpen && <AccessDialog initial={token} close={() => setAccessOpen(false)} onSave={setToken} />}

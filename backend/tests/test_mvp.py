@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
-from backend.app.config import get_settings
+from backend.app.config import Settings, get_settings
 from backend.app.grading import equivalent, grade
 from backend.app.main import create_app
 from backend.app.models import Base, Question, Submission
@@ -95,6 +95,23 @@ class PostgresFlowTests(TestCase):
         return self.request("POST", "/submissions", 202, json={
             "assessment_id": assessment_id, "student_id": student_id, "answers": answers,
         })
+
+    def test_readiness_reports_an_uninitialized_database(self):
+        self.assertEqual(self.client.get("/health/ready").status_code, 200)
+        url = make_url(get_settings().database_url)
+        empty_url = url.set(query=dict(url.query) | {"options": f"-csearch_path=missing_{uuid4().hex}"}).render_as_string(
+            hide_password=False
+        )
+        uninitialized = Settings(database_url=empty_url)
+        self.addCleanup(database(uninitialized).kw["bind"].dispose)
+        with patch("backend.app.database.get_settings", return_value=uninitialized):
+            self.assertEqual(self.client.get("/health").status_code, 200)
+            readiness = self.client.get("/health/ready")
+            courses = self.client.get("/api/classes", headers=self.auth)
+        self.assertEqual(readiness.status_code, 503)
+        self.assertEqual(courses.status_code, 503)
+        self.assertIn("database.init_demo --seed", readiness.json()["detail"])
+        self.assertEqual(courses.json(), readiness.json())
 
     def test_cycle_and_paired_comparison(self):
         initial = self.typed(self.baseline, "est-01", ["x=3", "1/2+1/3=2/5", "3x+2", "11 = 2x + 3"])
