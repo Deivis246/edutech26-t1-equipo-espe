@@ -269,11 +269,11 @@ export function Submissions() {
   function sendToRegrade() {
     gradeBatch.mutate({ path: `/assessments/${exam.id}/regrade` }, { onSuccess: () => setGradeSent(true) })
   }
-  if (uploadMode !== 'list' && students.data && submissions.data) return <div className="stack">
+  if (uploadMode !== 'list' && students.data && submissions.data) return <div className="stack exam-tab-viewport">
     <button type="button" className="back-link button-plain" onClick={() => setUploadMode('list')}>
       <Icon name="caret-left" /> Volver a entregas
     </button>
-    <section className="surface padded stack">
+    <section className="surface padded stack exam-tab-card exam-tab-scroll">
       <SectionTitle title={uploadMode === 'single' ? 'Subir una entrega' : 'Subir entregas del curso'}
         detail={uploadMode === 'single' ? 'Selecciona al estudiante y su archivo.' : 'Selecciona fotos con nombre apellido_nombre para enlazarlas automáticamente.'} />
       {uploadMode === 'single'
@@ -287,10 +287,15 @@ export function Submissions() {
         }} />}
     </section>
   </div>
-  return <div className="stack">
-    <section className="surface">
-      <SectionTitle title="Entregas de estudiantes" detail="Sube los archivos disponibles y manda a calificar cuando quieras; los estudiantes sin archivo quedan pendientes."
-        action={exam.status === 'published' && <div className="actions">
+  const hasAlerts = Boolean(submissions.error || students.error || uploadSuccess || gradeBatch.error || deleteDelivery.error
+    || hasStaleGrades || gradeSent || exam.status === 'draft')
+  return <div className="stack exam-tab-viewport">
+    <section className="surface exam-tab-card">
+      <SectionTitle title="Entregas de estudiantes"
+        detail={students.data
+          ? `Archivos recibidos: ${uploadedCount} de ${studentCount} estudiantes · Quienes no tengan archivo quedan pendientes.`
+          : 'Sube los archivos disponibles y manda a calificar cuando quieras.'}
+        action={exam.status === 'published' && <div className="actions actions-nowrap">
           {hasStaleGrades && <button type="button" className="button button-secondary" disabled={gradeBatch.isPending}
             onClick={sendToRegrade}><Icon name="arrow-clockwise" />
             {gradeBatch.isPending ? 'Enviando…' : 'Recalificar pruebas'}</button>}
@@ -302,19 +307,15 @@ export function Submissions() {
           <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('bulk') }}>
             <Icon name="upload-simple" />Subir todos los archivos</button>
         </div>} />
-      <ErrorBox error={submissions.error ?? students.error} />
-      {uploadSuccess && <Notice tone="success"><Icon name="check-circle" />{uploadSuccess}</Notice>}
-      <ErrorBox error={gradeBatch.error} />
-      <ErrorBox error={deleteDelivery.error} />
-      {hasStaleGrades && <div className="card-footer"><Notice tone="warning">La configuración del examen cambió. Estas calificaciones deben actualizarse con la rúbrica vigente.</Notice></div>}
-      {students.data && <div className="card-footer"><Notice>
-        Archivos recibidos: {uploadedCount} de {studentCount} estudiantes.
-        {' Puedes mandar a calificar las entregas cargadas cuando quieras; quienes no tengan archivo quedan pendientes.'}
-      </Notice></div>}
-      {gradeSent && <div className="card-footer"><Notice tone="success">Entregas enviadas a calificar. El estado y las notas se actualizarán aquí.</Notice></div>}
-      {exam.status === 'draft' && <div className="card-footer"><Notice>Publica la evaluación para habilitar las entregas.</Notice></div>}
+      {hasAlerts && <div className="exam-tab-notices">
+        <ErrorBox error={submissions.error ?? students.error ?? gradeBatch.error ?? deleteDelivery.error} />
+        {uploadSuccess && <Notice tone="success"><Icon name="check-circle" />{uploadSuccess}</Notice>}
+        {hasStaleGrades && <Notice tone="warning">La configuración del examen cambió. Estas calificaciones deben actualizarse con la rúbrica vigente.</Notice>}
+        {gradeSent && <Notice tone="success">Entregas enviadas a calificar. El estado y las notas se actualizarán aquí.</Notice>}
+        {exam.status === 'draft' && <Notice>Publica la evaluación para habilitar las entregas.</Notice>}
+      </div>}
       {submissions.isPending ? <Loading /> : !items.length ? <Empty icon="tray" title="Aún no hay entregas registradas" />
-        : <div className="table-scroll"><table><thead><tr><th>Estudiante</th><th>Fecha</th><th>Nota</th><th>Estado</th><th>Acciones</th></tr></thead>
+        : <div className="table-scroll exam-tab-scroll"><table><thead><tr><th>Estudiante</th><th>Fecha</th><th>Nota</th><th>Estado</th><th>Acciones</th></tr></thead>
           <tbody>{items.map(item => <tr key={item.id}>
             <td><Link className="table-name" to={examPath(exam.id, `entregas/${item.id}`)}>
               <span className="table-icon"><Icon name="user-circle" /></span><strong>{studentName(students.data ?? [], item.student_id)}</strong>

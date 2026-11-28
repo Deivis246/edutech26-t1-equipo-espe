@@ -184,6 +184,7 @@ export function Reinforcement() {
   const diagnosis = useDiagnosis(exam.id)
   const students = useStudents(exam.class_id)
   const [started, setStarted] = useState(false)
+  const [tab, setTab] = useState<'recommendations' | 'interventions'>('recommendations')
   useEffect(() => {
     if (!started) return
     const timer = window.setTimeout(() => setStarted(false), 12000)
@@ -196,35 +197,66 @@ export function Reinforcement() {
   const request = useSave([keys.recommendations(exam.id)])
   const groups = diagnosis.data?.groups ?? []
   const items = recommendations.data ?? []
+  const interventionItems = interventions.data ?? []
   const missing = groups.some(group => group.status === 'approved' && !items.some(item => item.group_id === group.id))
+  const hasNotices = Boolean(request.error || recommendations.error || diagnosis.error || (started && missing))
 
-  return <div className="stack">
-    <section className="surface padded stack">
-      <SectionTitle title="Recomendaciones de refuerzo" detail="Solicita actividades para grupos aprobados y revísalas antes de aplicarlas."
-        action={<div className="actions">
-          <button className="icon-button" aria-label="Actualizar recomendaciones" disabled={recommendations.isFetching}
-            onClick={() => void recommendations.refetch()}><Icon name="arrow-clockwise" /></button>
-          <button className="button button-primary" disabled={!missing || request.isPending || started}
+  return <div className="stack exam-tab-viewport">
+    <section className="surface exam-tab-card">
+      <div className="compact-toolbar">
+        <div className="segmented" role="tablist" aria-label="Vistas de refuerzo">
+          <button type="button" role="tab" aria-selected={tab === 'recommendations'} aria-pressed={tab === 'recommendations'}
+            onClick={() => setTab('recommendations')}>
+            <Icon name="lightbulb" />Recomendaciones ({items.length})
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'interventions'} aria-pressed={tab === 'interventions'}
+            onClick={() => setTab('interventions')}>
+            <Icon name="calendar-blank" />Intervenciones ({interventionItems.length})
+          </button>
+        </div>
+        <div className="actions actions-nowrap">
+          <button type="button" className="icon-button" aria-label="Actualizar recomendaciones"
+            disabled={recommendations.isFetching || interventions.isFetching}
+            onClick={() => { void recommendations.refetch(); void interventions.refetch() }}>
+            <Icon name="arrow-clockwise" />
+          </button>
+          <button type="button" className="button button-primary" disabled={!missing || request.isPending || started}
             onClick={() => request.mutate({ path: `/assessments/${exam.id}/recommendations/generate` }, { onSuccess: () => setStarted(true) })}>
-            <Icon name="lightbulb" />Generar recomendaciones</button>
-        </div>} />
-      <ErrorBox error={request.error ?? recommendations.error ?? diagnosis.error} />
-      {started && missing && <Notice>Solicitud enviada. Las recomendaciones aparecerán cuando se complete el procesamiento.</Notice>}
-      {recommendations.isPending ? <Loading /> : !items.length && <Empty icon="lightbulb" title="Aún no hay recomendaciones"
-        detail={missing ? 'Ya hay grupos aprobados. Puedes generar actividades para ellos.' : 'Aprueba un grupo en Hallazgos para generar actividades.'}
-        action={!missing && <ButtonLink to={examPath(exam.id, 'hallazgos')} variant="secondary">Ir a hallazgos</ButtonLink>} />}
-    </section>
-    {items.map(item => <ActivityCard key={item.id} item={item} id={exam.id} students={students.data ?? []} group={groups.find(group => group.id === item.group_id)} />)}
-    <section className="surface">
-      <SectionTitle title="Historial de intervenciones" />
-      <ErrorBox error={interventions.error} />
-      {interventions.isPending ? <Loading /> : interventions.data?.length ? <ul className="compact-list">
-        {interventions.data.map(item => <li key={item.id}>
-          <div><strong>{items.find(activity => activity.id === item.recommendation_id)?.title ?? 'Intervención'}</strong>
-            <small>{item.notes} · {item.participant_ids.map(student => studentName(students.data ?? [], student)).join(', ')}</small></div>
-          <time dateTime={item.date_applied}>{dateLabel(item.date_applied)}</time>
-        </li>)}
-      </ul> : <Empty icon="calendar-blank" title="Aún no se registran intervenciones" />}
+            <Icon name="lightbulb" />Generar recomendaciones
+          </button>
+        </div>
+      </div>
+      {hasNotices && <div className="exam-tab-notices">
+        <ErrorBox error={request.error ?? recommendations.error ?? diagnosis.error} />
+        {started && missing && <Notice>Solicitud enviada. Las recomendaciones aparecerán cuando se complete el procesamiento.</Notice>}
+      </div>}
+      <div className="exam-tab-scroll exam-tab-body">
+        {tab === 'recommendations' ? (
+          recommendations.isPending ? <Loading /> : items.length ? (
+            <div className="reinforcement-grid">
+              {items.map(item => <ActivityCard key={item.id} item={item} id={exam.id} students={students.data ?? []}
+                group={groups.find(group => group.id === item.group_id)} />)}
+            </div>
+          ) : (
+            <Empty icon="lightbulb" title="Aún no hay recomendaciones"
+              detail={missing ? 'Ya hay grupos aprobados. Puedes generar actividades para ellos.' : 'Aprueba un grupo en Hallazgos para generar actividades.'}
+              action={!missing && <ButtonLink to={examPath(exam.id, 'hallazgos')} variant="secondary">Ir a hallazgos</ButtonLink>} />
+          )
+        ) : (
+          <>
+            <ErrorBox error={interventions.error} />
+            {interventions.isPending ? <Loading /> : interventionItems.length ? (
+              <ul className="compact-list">
+                {interventionItems.map(item => <li key={item.id}>
+                  <div><strong>{items.find(activity => activity.id === item.recommendation_id)?.title ?? 'Intervención'}</strong>
+                    <small>{item.notes} · {item.participant_ids.map(student => studentName(students.data ?? [], student)).join(', ')}</small></div>
+                  <time dateTime={item.date_applied}>{dateLabel(item.date_applied)}</time>
+                </li>)}
+              </ul>
+            ) : <Empty icon="calendar-blank" title="Aún no se registran intervenciones" />}
+          </>
+        )}
+      </div>
     </section>
   </div>
 }
