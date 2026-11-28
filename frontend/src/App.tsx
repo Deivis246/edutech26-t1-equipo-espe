@@ -114,11 +114,13 @@ function AccessDialog({ initial, close, onSave }: { initial: string; close: () =
 
 function ExamLayout() {
   const { id = '' } = useParams()
+  const { pathname } = useLocation()
   const query = useExam(id)
   if (query.isPending) return <Loading label="Cargando evaluación…" />
   if (!query.data) return <ErrorBox error={query.error} />
   const exam = query.data
-  return <div className="stack page-stack">
+  const isViewportTab = /\/evaluaciones\/[^/]+\/(entregas|refuerzo|comparativa)\/?$/.test(pathname)
+  return <div className={`stack page-stack exam-layout${isViewportTab ? ' exam-layout-viewport' : ''}`}>
     <div className="detail-heading">
       <Link className="back-link" to="/evaluaciones"><Icon name="caret-left" /> Evaluaciones</Link>
       <PageTitle title={exam.title} detail={[exam.subject, exam.topic, exam.level].filter(Boolean).join(' · ')}

@@ -2,13 +2,13 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { keys, useApi, useAssessments, useSave, useSkills, useStudents } from '../api'
 import { useCurrentExam } from '../App'
-import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, Notice, SectionTitle, examPath, number, skillName, studentName } from '../components'
+import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, Notice, examPath, number, skillName, studentName } from '../components'
 import type { Comparison, Concept, Diagnosis, SkillProgress } from '../types'
 
 function ProgressRows({ items, concepts }: { items: SkillProgress[]; concepts: Concept[] }) {
   if (!items.length) return <Empty icon="chart-line-up" title="Sin resultados comparables"
     detail="Necesitas resultados completos de los mismos estudiantes en ambas evaluaciones." />
-  return <div className="progress-rows">{items.map(item => <article className="progress-row" key={item.skill}>
+  return <div className="progress-rows progress-rows-grid">{items.map(item => <article className="progress-row" key={item.skill}>
     <div className="row-between"><div><h3>{skillName(concepts, item.skill)}</h3>
       <p className="muted">{item.matched_students} {item.matched_students === 1 ? 'estudiante comparado' : 'estudiantes comparados'}</p></div>
       <span className={`delta ${item.delta_pp >= 0 ? 'positive' : 'negative'}`}>{item.delta_pp > 0 ? '+' : ''}{number.format(item.delta_pp)} pp</span></div>
@@ -27,7 +27,7 @@ export function Progress() {
   const save = useSave([keys.assessments, keys.exam(exam.id), keys.comparison])
   const [followupSelection, selectFollowup] = useState('')
   const [baselineSelection, selectBaseline] = useState('')
-  const [view, setView] = useState('course')
+  const [view, setView] = useState<'course' | 'student' | 'group'>('course')
   const [target, setTarget] = useState('')
   const siblings = (assessments.data ?? []).filter(item => item.class_id === exam.class_id && item.id !== exam.id)
   const followups = siblings.filter(item => item.baseline_assessment_id === exam.id)
@@ -49,48 +49,73 @@ export function Progress() {
   const labels = (ids: string[]) => ids.map(id => skillName(concepts.data ?? [], id)).join(', ')
   const baselineTitle = assessments.data?.find(item => item.id === baseline)?.title
   const followupTitle = assessments.data?.find(item => item.id === followup)?.title
+  const hasNotices = Boolean(
+    assessments.error || save.error || result.error || concepts.error || students.error || baseDiagnosis.error ||
+    data?.baseline_only_skills.length || data?.followup_only_skills.length || data?.skills_without_paired_results.length
+  )
 
-  return <div className="stack">
-    <section className="surface padded stack">
-      <SectionTitle title="Comparativa de aprendizaje" detail="Consulta el cambio en habilidades con resultados completos y comparables." />
-      <ErrorBox error={assessments.error ?? save.error} />
-      {exam.baseline_assessment_id && baselineTitle && <p>Evaluación inicial · <Link to={examPath(baseline, 'comparativa')}>{baselineTitle}</Link></p>}
-      {followups.length > 0 && <Field label="Reevaluación"><select value={followup} onChange={event => selectFollowup(event.target.value)}>
-        {followups.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-      </select></Field>}
-      {!baseline && <>
-        <Notice>Vincula esta evaluación a una evaluación inicial para medir el progreso.</Notice>
-        {candidates.length ? <div className="form-inline">
-          <Field label="Evaluación inicial"><select value={baselineSelection} onChange={event => selectBaseline(event.target.value)}>
-            <option value="">Selecciona la evaluación inicial</option>
-            {candidates.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-          </select></Field>
-          <button className="button button-primary" disabled={!baselineSelection || save.isPending}
-            onClick={() => save.mutate({ path: `/assessments/${exam.id}/reassessment-link`, data: { baseline_assessment_id: baselineSelection } })}>
-            <Icon name="link-simple" />Vincular evaluación</button>
-        </div> : <ButtonLink to={`/evaluaciones/nueva?curso=${encodeURIComponent(exam.class_id)}`} icon="plus" variant="secondary">Crear evaluación</ButtonLink>}
-      </>}
-    </section>
-    <ErrorBox error={result.error ?? concepts.error ?? students.error ?? baseDiagnosis.error} />
-    {baseline && followup && result.isPending && <Loading />}
-    {data && <section className="surface padded stack">
-      <SectionTitle title="Resultados de la comparación" detail={baselineTitle && followupTitle ? `${baselineTitle} · ${followupTitle}` : undefined}
-        action={<Badge status={data.comparability} />} />
-      {data.baseline_only_skills.length > 0 && <Notice tone="warning">Habilidades presentes solo en la inicial · {labels(data.baseline_only_skills)}</Notice>}
-      {data.followup_only_skills.length > 0 && <Notice tone="warning">Habilidades presentes solo en la reevaluación · {labels(data.followup_only_skills)}</Notice>}
-      {data.skills_without_paired_results.length > 0 && <Notice>Sin resultados pareados · {labels(data.skills_without_paired_results)}</Notice>}
-      <div className="filter-bar in-card">
-        <Field label="Ver resultados por"><select value={view} onChange={event => { setView(event.target.value); setTarget('') }}>
-          <option value="course">Curso</option><option value="student">Estudiante</option><option value="group">Grupo</option>
-        </select></Field>
-        {options.length > 0 && <Field label={view === 'student' ? 'Estudiante' : 'Grupo'}>
-          <select value={selected?.id} onChange={event => setTarget(event.target.value)}>
-            {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </Field>}
+  return <div className="stack exam-tab-viewport">
+    <section className="surface exam-tab-card">
+      <div className="compact-toolbar">
+        <div className="comparison-header-meta">
+          <h2>Comparativa de aprendizaje</h2>
+          {exam.baseline_assessment_id && baselineTitle && (
+            <small className="muted">Inicial: <Link to={examPath(baseline, 'comparativa')}>{baselineTitle}</Link></small>
+          )}
+          {followups.length > 0 && (
+            <select aria-label="Reevaluación" value={followup} onChange={event => selectFollowup(event.target.value)}>
+              {followups.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+            </select>
+          )}
+          {data && <Badge status={data.comparability} />}
+        </div>
+        {data && (
+          <div className="comparison-controls">
+            <div className="segmented" role="tablist" aria-label="Ver resultados por">
+              <button type="button" role="tab" aria-selected={view === 'course'} aria-pressed={view === 'course'}
+                onClick={() => { setView('course'); setTarget('') }}>Curso</button>
+              <button type="button" role="tab" aria-selected={view === 'student'} aria-pressed={view === 'student'}
+                onClick={() => { setView('student'); setTarget('') }}>Estudiante</button>
+              <button type="button" role="tab" aria-selected={view === 'group'} aria-pressed={view === 'group'}
+                onClick={() => { setView('group'); setTarget('') }}>Grupo</button>
+            </div>
+            {options.length > 0 && (
+              <select aria-label={view === 'student' ? 'Estudiante' : 'Grupo'} value={selected?.id ?? ''}
+                onChange={event => setTarget(event.target.value)}>
+                {options.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            )}
+          </div>
+        )}
       </div>
-      <ProgressRows items={view === 'course' ? data.skills : selected?.rows ?? []} concepts={concepts.data ?? []} />
-      <p className="muted">{data.note} Los cambios se expresan en puntos porcentuales.</p>
-    </section>}
+      {hasNotices && <div className="exam-tab-notices">
+        <ErrorBox error={assessments.error ?? save.error ?? result.error ?? concepts.error ?? students.error ?? baseDiagnosis.error} />
+        {data && data.baseline_only_skills.length > 0 && <Notice tone="warning">Habilidades presentes solo en la inicial · {labels(data.baseline_only_skills)}</Notice>}
+        {data && data.followup_only_skills.length > 0 && <Notice tone="warning">Habilidades presentes solo en la reevaluación · {labels(data.followup_only_skills)}</Notice>}
+        {data && data.skills_without_paired_results.length > 0 && <Notice>Sin resultados pareados · {labels(data.skills_without_paired_results)}</Notice>}
+      </div>}
+      <div className="exam-tab-scroll exam-tab-body">
+        {!baseline && <>
+          <Notice>Vincula esta evaluación a una evaluación inicial para medir el progreso.</Notice>
+          {candidates.length ? <div className="form-inline">
+            <Field label="Evaluación inicial"><select value={baselineSelection} onChange={event => selectBaseline(event.target.value)}>
+              <option value="">Selecciona la evaluación inicial</option>
+              {candidates.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+            </select></Field>
+            <button type="button" className="button button-primary" disabled={!baselineSelection || save.isPending}
+              onClick={() => save.mutate({ path: `/assessments/${exam.id}/reassessment-link`, data: { baseline_assessment_id: baselineSelection } })}>
+              <Icon name="link-simple" />Vincular evaluación</button>
+          </div> : <ButtonLink to={`/evaluaciones/nueva?curso=${encodeURIComponent(exam.class_id)}`} icon="plus" variant="secondary">Crear evaluación</ButtonLink>}
+        </>}
+        {baseline && followup && result.isPending && <Loading />}
+        {data && <>
+          <ProgressRows items={view === 'course' ? data.skills : selected?.rows ?? []} concepts={concepts.data ?? []} />
+          <p className="muted comparison-note">
+            {baselineTitle && followupTitle ? `${baselineTitle} · ${followupTitle} — ` : ''}
+            {data.note} Los cambios se expresan en puntos porcentuales.
+          </p>
+        </>}
+      </div>
+    </section>
   </div>
 }
