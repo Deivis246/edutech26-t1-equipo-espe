@@ -1,0 +1,31 @@
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from . import assessments, comparison, diagnosis, n8n_callbacks, submissions
+from .access import teacher_access
+from .assessments import Config
+from .config import get_settings
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(title="FALLARAÍZ API", version="0.1.0")
+    app.add_middleware(CORSMiddleware,
+                       allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
+                       allow_methods=["GET", "POST", "PUT", "PATCH"], allow_headers=["Content-Type", "Authorization"])
+
+    @app.get("/health")
+    def health(config: Config):
+        return {"status": "ok", "ai_mode": "demo" if config.demo_mock_ai else "provider",
+                "orchestrator": "n8n" if config.n8n_webhook_url else "local"}
+
+    public = APIRouter(prefix="/api", dependencies=[Depends(teacher_access)])
+    for resource in (assessments, submissions, diagnosis, comparison):
+        public.include_router(resource.router)
+    app.include_router(public)
+
+    app.include_router(n8n_callbacks.router)
+    return app
+
+
+app = create_app()

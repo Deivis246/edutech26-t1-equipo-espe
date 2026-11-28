@@ -12,6 +12,7 @@ __pycache__/
 venv/
 
 # Build outputs
+uploads/
 dist/
 build/
 .vercel/

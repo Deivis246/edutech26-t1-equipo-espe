@@ -1,0 +1,71 @@
+export type Course = { id: string; name: string; subject: string; teacher_id: string }
+export type Student = { id: string; class_id: string; display_name: string }
+export type Concept = { id: string; name: string; description: string; activity: string; observable_errors: string[] }
+export type SkillSuggestion = { skill_id: string; reason: string; prerequisites: Concept[] }
+
+export type AssessmentInput = {
+  class_id: string
+  title: string
+  subject: string
+  topic: string
+  subtopic: string | null
+  level: string
+}
+export type Assessment = AssessmentInput & {
+  id: string
+  status: 'draft' | 'published'
+  created_at: string
+  baseline_assessment_id: string | null
+}
+export type Criterion = { label: string; expected_step: string; points: number; match_rule: 'step' | 'equivalent' }
+export type QuestionType = 'open_response' | 'numeric' | 'expression' | 'equation' | 'modeling'
+export type QuestionInput = {
+  statement: string
+  question_type: QuestionType
+  expected_answer: string
+  max_score: number
+  skill: string
+  rubric: { steps: string[]; partial_credit: boolean; criteria: Criterion[] }
+}
+export type Question = QuestionInput & { id: string; assessment_id: string; position: number; rubric_version: number }
+export type Exam = Assessment & { questions: Question[] }
+
+export type Processing = 'pending' | 'processing' | 'completed' | 'needs_review' | 'failed'
+export type Submission = {
+  id: string; assessment_id: string; student_id: string; source: 'typed' | 'file'; processing_status: Processing
+  failure: string | null; submitted_at: string; file_url: string | null
+}
+export type QuestionAnalysis = {
+  id: string; question_id: string; recognized_text: string; corrected_text: string | null
+  score: number | null; max_score: number; confidence: number | null; review_required: boolean
+  evidence: string; error_category: string | null; teacher_note: string | null; rubric_version: number
+  criteria_results: { label: string; status: string; points: number | null; evidence: string | null }[]
+}
+export type Analysis = { submission: Submission; total_score: number | null; max_score: number; results: QuestionAnalysis[] }
+export type EvidenceStatus = 'proposed' | 'pending_review' | 'accepted' | 'rejected' | 'needs_more_evidence'
+export type Finding = {
+  id: string; student_id: string; concept_id: string; label: string
+  finding_type: 'expected_skill_gap' | 'additional_prerequisite_gap'
+  evidence: { question_id: string; step: string; observed_issue: string }
+  relationship: string | null; confidence: number | null; status: EvidenceStatus
+  verification_activity: string; teacher_note: string | null
+}
+export type Approval = 'proposed' | 'approved' | 'rejected'
+export type Group = {
+  id: string; skill_id: string; label: string; status: Approval; student_ids: string[]; evidence_count: number
+}
+export type Diagnosis = { findings: Finding[]; groups: Group[]; skills: Record<string, { pending: number; accepted: number }> }
+export type ActivityInput = { title: string; objective: string; activity: string; rationale: string }
+export type Recommendation = ActivityInput & { id: string; group_id: string; skill: string; status: Approval }
+export type Intervention = { id: string; recommendation_id: string; date_applied: string; notes: string; participant_ids: string[] }
+export type SkillProgress = { skill: string; baseline_pct: number; followup_pct: number; delta_pp: number; matched_students: number }
+export type Comparison = {
+  baseline_assessment_id: string; followup_assessment_id: string
+  comparability: 'equivalent_skills' | 'partially_comparable' | 'not_comparable'
+  baseline_only_skills: string[]; followup_only_skills: string[]; skills_without_paired_results: string[]
+  skills: SkillProgress[]
+  students: { student_id: string; skills: SkillProgress[] }[]
+  groups: { group_id: string; skill: string; skills: SkillProgress[] }[]
+  note: string
+}
+export type Health = { status: 'ok'; ai_mode: 'demo' | 'provider'; orchestrator: 'local' | 'n8n' }

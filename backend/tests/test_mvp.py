@@ -1,0 +1,241 @@
+import os
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
+
+from backend.app.config import get_settings
+from backend.app.grading import equivalent, grade
+from backend.app.main import create_app
+from backend.app.models import Base, Question, Submission
+from backend.app.database import database
+from backend.app.schemas import FindingProposal, FindingProposals, OCRAnswer, OCRResult
+from database.init_demo import COURSE_ID, seed
+
+
+class MathTests(TestCase):
+    def test_exact_equivalence_and_bounded_input(self):
+        self.assertIs(equivalent("2 = 6 - x", "x = 4"), True)
+        self.assertIs(equivalent("0.5 + 1/3", "5/6"), True)
+        self.assertIs(equivalent("3(x + 2)", "3x + 6"), True)
+        self.assertIs(equivalent("3x + 2", "3x + 6"), False)
+        self.assertIsNone(equivalent("x/x", "1"))
+        self.assertIsNone(equivalent("x^1000000", "1"))
+
+    def test_rubric_partial_credit_and_ambiguity(self):
+        question = Question(question_type="numeric", expected_answer="5/6", max_score=2,
+                            rubric={"partial_credit": True, "criteria": [
+                                {"label": "Denominador común", "expected_step": "3/6 + 2/6", "points": 0.5},
+                            ]})
+        outcome = grade(question, "3/6 + 2/6\n4/6")
+        self.assertEqual(outcome.score, 0.5)
+        self.assertEqual(outcome.criteria_results[0].evidence, "3/6 + 2/6")
+        self.assertIsNone(grade(question, "?", ambiguous=True).score)
+        self.assertIsNone(grade(question, "5/6").score)
+
+    def test_modeling_distinguishes_equation_from_solution(self):
+        question = Question(question_type="modeling", expected_answer="2x + 3 = 11",
+                            max_score=2, rubric={})
+        self.assertEqual(grade(question, "11 = 3 + 2x").score, 2)
+        self.assertEqual(grade(question, "x = 4").score, 0)
+
+
+@skipUnless(os.getenv("TEST_DATABASE_URL"), "Configura TEST_DATABASE_URL para probar con PostgreSQL.")
+class PostgresFlowTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        url = make_url(os.environ["TEST_DATABASE_URL"])
+        if url.get_backend_name() != "postgresql":
+            raise ValueError("TEST_DATABASE_URL debe apuntar a PostgreSQL.")
+        admin = create_engine(url.set(drivername="postgresql+psycopg"))
+        cls.addClassCleanup(admin.dispose)
+        schema = "test_fallaraiz_" + uuid4().hex
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+
+        def clean_schema():
+            with admin.begin() as connection:
+                connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+        cls.addClassCleanup(clean_schema)
+
+        uploads = TemporaryDirectory()
+        cls.addClassCleanup(uploads.cleanup)
+        cls.internal_token = "test-internal-token-for-local-testing"
+        cls.teacher_token = "test-teacher-token-for-local-testing"
+        test_env = {
+            "DATABASE_URL": url.set(query=dict(url.query) | {"options": f"-csearch_path={schema}"})
+                               .render_as_string(hide_password=False),
+            "APP_ENV": "test", "LOCAL_UPLOAD_DIR": uploads.name, "DEMO_MOCK_AI": "true",
+            "N8N_WEBHOOK_URL": "", "INTERNAL_API_TOKEN": cls.internal_token, "DEMO_API_TOKEN": cls.teacher_token,
+        }
+        cls.enterClassContext(patch.dict(os.environ, test_env))
+        get_settings.cache_clear()
+        cls.addClassCleanup(get_settings.cache_clear)
+        cls.factory = database(get_settings())
+        cls.addClassCleanup(cls.factory.kw["bind"].dispose)
+        with cls.factory.begin() as session:
+            Base.metadata.create_all(session.connection())
+            cls.baseline, cls.followup = map(str, seed(session))
+            assert (cls.baseline, cls.followup) == tuple(map(str, seed(session)))
+        cls.client = cls.enterClassContext(TestClient(create_app()))
+        cls.auth = {"Authorization": f"Bearer {cls.teacher_token}"}
+
+    def request(self, method, path, expected=200, **kwargs):
+        result = self.client.request(method, "/api" + path, headers=self.auth, **kwargs)
+        self.assertEqual(result.status_code, expected, result.text[:500])
+        return result.json() if expected != 204 else None
+
+    def typed(self, assessment_id, student_id, values):
+        exam = self.request("GET", f"/assessments/{assessment_id}")
+        answers = [{"question_id": q["id"], "text": text} for q, text in zip(exam["questions"], values, strict=True)]
+        return self.request("POST", "/submissions", 202, json={
+            "assessment_id": assessment_id, "student_id": student_id, "answers": answers,
+        })
+
+    def test_cycle_and_paired_comparison(self):
+        initial = self.typed(self.baseline, "est-01", ["x=3", "1/2+1/3=2/5", "3x+2", "11 = 2x + 3"])
+        initial_analysis = self.request("GET", f'/submissions/{initial["id"]}/analysis')
+        self.assertEqual(initial_analysis["submission"]["processing_status"], "completed")
+        self.assertEqual(initial_analysis["total_score"], 4)
+        self.assertEqual(initial_analysis["max_score"], 8)
+        self.typed(self.baseline, "est-02", ["2x=6; x=3", "1/2+1/3=2/5", "3x+6", "2x+3=11"])
+        self.assertEqual(self.request("GET", f"/assessments/{self.baseline}/groups"), [])
+
+        findings = self.request("GET", f"/assessments/{self.baseline}/findings")
+        relevant = [item for item in findings if item["student_id"] in {"est-01", "est-02"}]
+        self.assertEqual(len(relevant), 5)
+        for finding in relevant:
+            if finding["finding_type"] == "additional_prerequisite_gap":
+                self.assertEqual(finding["evidence"]["step"], "1/2+1/3=2/5")
+                self.assertEqual(finding["concept_id"], "fracciones_equivalentes")
+            self.assertEqual(finding["status"], "pending_review")
+            self.request("PATCH", f'/findings/{finding["id"]}/decision',
+                         json={"status": "accepted", "note": "Verificado con un segundo ejercicio."})
+
+        groups = self.request("GET", f"/assessments/{self.baseline}/groups")
+        prerequisite = next(item for item in groups if item["skill_id"] == "fracciones_equivalentes")
+        self.assertEqual(prerequisite["student_ids"], ["est-01", "est-02"])
+        self.assertEqual(prerequisite["evidence_count"], 2)
+        self.assertGreaterEqual(sum("est-01" in item["student_ids"] for item in groups), 2)
+        self.request("PATCH", f'/groups/{prerequisite["id"]}/decision', json={"status": "approved"})
+
+        for _ in range(2):
+            self.request("POST", f"/assessments/{self.baseline}/recommendations/generate", 202)
+        recommendations = self.request("GET", f"/assessments/{self.baseline}/recommendations")
+        self.assertEqual(len(recommendations), 1)
+        recommendation, = recommendations
+        self.assertEqual(recommendation["status"], "proposed")
+        intervention = {"recommendation_id": recommendation["id"], "date_applied": "2026-11-27",
+                        "notes": "Se aplicó práctica guiada.", "participant_ids": ["est-01"]}
+        self.request("POST", "/interventions", 409, json=intervention)
+        self.request("POST", f'/recommendations/{recommendation["id"]}/approve')
+        self.request("POST", "/interventions", 201, json=intervention)
+
+        self.typed(self.followup, "est-01", ["x=5", "7/12", "4x+12", "3x-2=10"])
+        progress = self.request("GET", f"/assessments/{self.baseline}/comparison?followup={self.followup}")
+        self.assertEqual(progress["comparability"], "equivalent_skills")
+        fractions = next(item for item in progress["skills"] if item["skill"] == "suma_fracciones")
+        self.assertEqual(fractions, {"skill": "suma_fracciones", "baseline_pct": 0, "followup_pct": 100,
+                                     "delta_pp": 100, "matched_students": 1})
+        self.assertEqual(progress["groups"][0]["group_id"], prerequisite["id"])
+
+    def test_file_review_and_failure_retry(self):
+        exam = self.request("GET", f"/assessments/{self.baseline}")
+        answers = OCRResult(answers=[OCRAnswer(question_id=q["id"], text=text, confidence=confidence, ambiguous=False)
+                                     for q, text, confidence in zip(exam["questions"],
+                                         ["x=3", "5/6", "3x+6", "2x+3=11"], [0.9, 0.4, 0.9, 0.9], strict=True)])
+        png = b"\x89PNG\r\n\x1a\n"
+        data = {"assessment_id": self.baseline, "student_id": "est-03"}
+        self.request("POST", "/submissions", 415, files={"file": ("prueba.png", b"fake", "image/png")}, data=data)
+        with patch("backend.app.provider.extract", side_effect=RuntimeError("provider offline")):
+            item = self.request("POST", "/submissions", 202, files={"file": ("prueba.png", png, "image/png")}, data=data)
+        item_id = item["id"]
+        failure = self.request("GET", f"/submissions/{item_id}/analysis")
+        self.assertEqual(failure["submission"]["processing_status"], "failed")
+        self.assertEqual(self.client.get(item["file_url"]).status_code, 401)
+        self.assertEqual(self.client.get(item["file_url"], headers=self.auth).content, png)
+        with patch("backend.app.provider.extract", return_value=answers):
+            self.request("POST", f"/submissions/{item_id}/retry", 202)
+        result = self.request("GET", f"/submissions/{item_id}/analysis")
+        self.assertEqual(result["submission"]["processing_status"], "needs_review")
+        self.assertIsNone(result["total_score"])
+        ambiguous = result["results"][1]
+        self.assertEqual(ambiguous["recognized_text"], "5/6")
+        self.assertIsNone(ambiguous["score"])
+        self.request("POST", f'/analysis/{ambiguous["id"]}/review', json={"corrected_text": "5/6"})
+        self.assertEqual(self.request("GET", f"/submissions/{item_id}/analysis")["total_score"], 8)
+
+    def test_draft_publication_and_incompatible_level(self):
+        suggestions = self.request("POST", "/skills/suggestions", json={"statement": "Calcula 1/2 + 1/3."})
+        self.assertEqual(suggestions[0]["skill_id"], "suma_fracciones")
+        self.assertEqual(suggestions[0]["prerequisites"][0]["id"], "fracciones_equivalentes")
+        draft = self.request("POST", "/assessments", 201, json={
+            "class_id": COURSE_ID, "title": "Borrador", "topic": "Aritmética", "level": "Bachillerato",
+        })
+        exam_id = draft["id"]
+        self.request("POST", f"/assessments/{exam_id}/publish", 422)
+        question = {"skill": "suma_fracciones", "statement": "Calcula 1/2 + 1/3.", "max_score": 2,
+                    "expected_answer": "5/6", "question_type": "numeric"}
+        q = self.request("POST", f"/assessments/{exam_id}/questions", 201, json=question)
+        changed = self.request("PUT", f'/questions/{q["id"]}', json=question | {"max_score": 3})
+        self.assertEqual(changed["rubric_version"], 2)
+        self.request("POST", f"/assessments/{exam_id}/publish")
+        self.request("PUT", f'/questions/{q["id"]}', 409, json=question)
+        self.request("POST", f"/assessments/{exam_id}/reassessment-link", json={"baseline_assessment_id": self.baseline})
+        progress = self.request("GET", f"/assessments/{self.baseline}/comparison?followup={exam_id}")
+        self.assertEqual(progress["comparability"], "not_comparable")
+        self.assertEqual(progress["skills"], [])
+
+    def test_internal_retry_does_not_overwrite_completed_analysis(self):
+        item = self.typed(self.baseline, "est-05", ["x=3", "5/6", "3x+6", "2x+3=11"])
+        with self.factory() as session:
+            attempt = session.get(Submission, UUID(item["id"])).attempt_id
+        path = f'/api/internal/submissions/{item["id"]}/attempts/{attempt}'
+        headers = {"x-internal-token": self.internal_token}
+        self.assertEqual(self.client.post(path + "/run").status_code, 401)
+        for action in ("/run", "/run", "/failed"):
+            result = self.client.post(path + action, headers=headers)
+            self.assertEqual(result.json(), {"processing_status": "completed"})
+        self.assertEqual(len(self.request("GET", f'/submissions/{item["id"]}/analysis')["results"]), 4)
+
+    def test_webhook_payload_and_callback_process_an_actual_pending_submission(self):
+        settings = get_settings()
+        with patch.object(settings, "n8n_webhook_url", "https://n8n.example.com/webhook"):
+            with patch("backend.app.processing.n8n_dispatch") as dispatch:
+                item = self.typed(self.followup, "est-02", ["x=5", "7/12", "4x+12", "3x-2=10"])
+        _, action, body = dispatch.call_args.args
+        self.assertEqual(action, "process-submission")
+        self.assertEqual(set(body), {"submission_id", "attempt_id"})
+        self.assertEqual(body["submission_id"], item["id"])
+        self.assertEqual(self.request("GET", f'/submissions/{item["id"]}/analysis')
+                         ["submission"]["processing_status"], "pending")
+        result = self.client.post(f'/api/internal/submissions/{item["id"]}/attempts/{body["attempt_id"]}/run',
+                                  headers={"x-internal-token": self.internal_token})
+        self.assertEqual(result.json(), {"processing_status": "completed"})
+
+    def test_rejects_model_proposals_with_invented_evidence_or_concept(self):
+        exam_id = self.baseline
+        exam = self.request("GET", f"/assessments/{exam_id}")
+        target = exam["questions"][1]["id"]
+        proposals = FindingProposals(findings=[
+            FindingProposal(question_id=target, concept_id="fracciones_equivalentes", step="Paso inventado.",
+                            observed_issue="Sin respaldo.", confidence=0.9),
+            FindingProposal(question_id=target, concept_id="multiplicacion", step="1/2+1/3=2/5",
+                            observed_issue="Relación no permitida.", confidence=0.9),
+            FindingProposal(question_id=target, concept_id="fracciones_equivalentes", step="1/2+1/3=2/5",
+                            observed_issue="La igualdad suma denominadores.", confidence=0.8),
+        ])
+        settings = get_settings()
+        with patch.object(settings, "demo_mock_ai", False):
+            with patch("backend.app.provider.hypothesize", return_value=proposals) as model:
+                self.typed(exam_id, "est-04", ["x=3", "1/2+1/3=2/5", "3x+6", "2x+3=11"])
+                model.assert_called_once()
+        findings = self.request("GET", f"/assessments/{exam_id}/findings")
+        additional = [item for item in findings if item["student_id"] == "est-04"
+                      and item["finding_type"] == "additional_prerequisite_gap"]
+        self.assertEqual(len(additional), 1)
+        self.assertEqual(additional[0]["concept_id"], "fracciones_equivalentes")

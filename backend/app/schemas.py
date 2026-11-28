@@ -1,0 +1,328 @@
+from datetime import date, datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+Code = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.-]{1,80}$")]
+Confidence = Annotated[float, Field(ge=0, le=1)]
+Points = Annotated[float, Field(gt=0, le=1000)]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+
+class CourseView(Model):
+    id: str
+    name: str
+    subject: str
+    teacher_id: str
+
+
+class StudentView(Model):
+    id: str
+    class_id: str
+    display_name: str
+
+
+class ConceptFields(Model):
+    name: Annotated[ShortText, Field(max_length=120)]
+    description: Text
+    activity: Text
+    observable_errors: list[ShortText] = Field(default_factory=list, max_length=20)
+
+
+class ConceptView(ConceptFields):
+    id: Code
+
+
+class RelationInput(Model):
+    relation_type: Literal["se_apoya_en", "requiere", "es_parte_de", "se_evidencia_mediante"]
+
+
+class ClassificationInput(Model):
+    statement: Text
+    topic: ShortText | None = None
+    level: ShortText | None = None
+
+
+class ClassificationDraft(Model):
+    skill_id: Code
+    reason: ShortText
+
+
+class ClassificationDrafts(BaseModel):
+    suggestions: list[ClassificationDraft]
+
+
+class ClassificationSuggestion(ClassificationDraft):
+    prerequisites: list[ConceptView]
+
+
+class Criterion(Model):
+    label: ShortText
+    expected_step: Text
+    points: Points
+    match_rule: Literal["step", "equivalent"] = "step"
+
+
+class Rubric(Model):
+    steps: list[ShortText] = Field(default_factory=list, max_length=12)
+    partial_credit: bool = False
+    criteria: list[Criterion] = Field(default_factory=list, max_length=12)
+
+
+class QuestionInput(Model):
+    statement: Text
+    question_type: Literal["open_response", "numeric", "expression", "equation", "modeling"] = "open_response"
+    max_score: Points
+    expected_answer: Text
+    skill: Code
+    rubric: Rubric = Field(default_factory=Rubric)
+
+    @model_validator(mode="after")
+    def validate_rubric(self):
+        if sum(item.points for item in self.rubric.criteria) > self.max_score + 1e-8:
+            raise ValueError("Los puntos de la rúbrica superan el puntaje de la pregunta.")
+        return self
+
+
+class QuestionView(QuestionInput):
+    id: UUID
+    assessment_id: UUID
+    position: int
+    rubric_version: int
+
+
+class AssessmentInput(Model):
+    class_id: Code
+    title: ShortText
+    subject: Annotated[ShortText, Field(max_length=80)] = "Matemáticas"
+    topic: Annotated[ShortText, Field(max_length=120)]
+    subtopic: Annotated[ShortText, Field(max_length=120)] | None = None
+    level: Annotated[ShortText, Field(max_length=80)]
+
+
+class AssessmentSummary(Model):
+    id: UUID
+    class_id: str
+    title: str
+    subject: str
+    topic: str
+    subtopic: str
+    level: str
+    status: Literal["draft", "published"]
+    created_at: datetime
+    baseline_assessment_id: UUID | None
+
+
+class AssessmentView(AssessmentSummary):
+    questions: list[QuestionView]
+
+
+class BaselineInput(Model):
+    baseline_assessment_id: UUID
+
+
+class TypedAnswer(Model):
+    question_id: UUID
+    text: AnswerText = ""
+
+
+class SubmissionInput(Model):
+    assessment_id: UUID
+    student_id: Code
+    answers: list[TypedAnswer] = Field(min_length=1, max_length=30)
+
+
+class SubmissionView(Model):
+    id: UUID
+    assessment_id: UUID
+    student_id: str
+    source: Literal["typed", "file"]
+    processing_status: Literal["pending", "processing", "completed", "needs_review", "failed"]
+    failure: str | None
+    submitted_at: datetime
+    file_url: str | None = None
+
+
+class OCRAnswer(TypedAnswer):
+    confidence: Confidence
+    ambiguous: bool
+
+
+class OCRResult(BaseModel):
+    answers: list[OCRAnswer]
+
+
+class CriterionResult(Model):
+    label: str
+    status: Literal["verified", "not_verified", "covered_by_final_answer"]
+    points: float | None
+    evidence: str | None
+
+
+class AnalysisView(Model):
+    id: UUID
+    submission_id: UUID
+    question_id: UUID
+    recognized_text: str
+    corrected_text: str | None
+    score: float | None
+    max_score: float
+    confidence: float | None
+    review_required: bool
+    skill: str
+    error_category: str | None
+    evidence: str
+    criteria_results: list[CriterionResult]
+    rubric_version: int
+    engine_version: str
+    reviewed_at: datetime | None
+    teacher_note: str | None
+
+
+class AnalysisReview(Model):
+    corrected_text: AnswerText | None = None
+    score: float | None = Field(default=None, ge=0)
+    note: Text | None = None
+
+
+class SubmissionAnalysis(Model):
+    submission: SubmissionView
+    total_score: float | None
+    max_score: float
+    results: list[AnalysisView]
+
+
+class FindingProposal(Model):
+    question_id: UUID
+    concept_id: Code
+    step: Text
+    observed_issue: Text
+    confidence: Confidence
+
+
+class FindingProposals(BaseModel):
+    findings: list[FindingProposal]
+
+
+class FindingEvidence(Model):
+    question_id: UUID
+    step: str
+    observed_issue: str
+
+
+class FindingView(Model):
+    id: UUID
+    analysis_id: UUID
+    student_id: str
+    finding_type: Literal["expected_skill_gap", "additional_prerequisite_gap"]
+    concept_id: str
+    label: str
+    evidence: FindingEvidence
+    relationship: str | None
+    confidence: float | None
+    verification_activity: str
+    status: Literal["proposed", "pending_review", "accepted", "rejected", "needs_more_evidence"]
+    teacher_note: str | None
+    decided_at: datetime | None
+
+
+class FindingDecision(Model):
+    status: Literal["accepted", "rejected", "pending_review", "needs_more_evidence"]
+    note: Text | None = None
+
+
+class GroupView(Model):
+    id: UUID
+    assessment_id: UUID
+    skill_id: str
+    label: str
+    status: Literal["proposed", "approved", "rejected"]
+    student_ids: list[str]
+    evidence_count: int
+
+
+class GroupDecision(Model):
+    status: Literal["proposed", "approved", "rejected"]
+    student_ids: list[Code] | None = Field(default=None, min_length=1, max_length=100)
+
+
+class DiagnosisSkill(Model):
+    pending: int
+    accepted: int
+
+
+class DiagnosisView(Model):
+    assessment_id: UUID
+    findings: list[FindingView]
+    groups: list[GroupView]
+    skills: dict[str, DiagnosisSkill]
+
+
+class RecommendationView(Model):
+    id: UUID
+    group_id: UUID
+    skill: str
+    title: str
+    objective: str
+    activity: str
+    rationale: str
+    status: Literal["proposed", "approved", "rejected"]
+    requires_teacher_approval: bool
+
+
+class RecommendationEdit(Model):
+    title: ShortText
+    objective: Text
+    activity: Text
+    rationale: Text
+
+
+class InterventionInput(Model):
+    recommendation_id: UUID
+    date_applied: date
+    notes: Text
+    participant_ids: list[Code] = Field(min_length=1, max_length=100)
+
+
+class InterventionView(InterventionInput):
+    id: UUID
+
+
+class SkillProgress(Model):
+    skill: str
+    baseline_pct: float
+    followup_pct: float
+    delta_pp: float
+    matched_students: int
+
+
+class StudentProgress(Model):
+    student_id: str
+    skills: list[SkillProgress]
+
+
+class GroupProgress(Model):
+    group_id: UUID
+    skill: str
+    skills: list[SkillProgress]
+
+
+class Comparison(Model):
+    baseline_assessment_id: UUID
+    followup_assessment_id: UUID
+    comparability: Literal["equivalent_skills", "partially_comparable", "not_comparable"]
+    baseline_only_skills: list[str]
+    followup_only_skills: list[str]
+    skills_without_paired_results: list[str]
+    skills: list[SkillProgress]
+    students: list[StudentProgress]
+    groups: list[GroupProgress]
+    note: str

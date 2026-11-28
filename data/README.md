@@ -25,3 +25,11 @@ En lugar de una simulación masiva frágil, la demo utiliza un conjunto pequeño
 2. **Validación de archivos:** limitar tipos (PNG, JPG, PDF) y tamaño máximo (`MAX_UPLOAD_MB`), sin almacenar binarios pesados dentro de tablas de PostgreSQL.
 3. **Transparencia en la interfaz:** distinguir claramente qué parte fue reconocida automáticamente por OCR/IA, qué parte requirió revisión (`needs_review`) y qué parte fue corregida/aprobada por el docente.
 4. **Modo demo etiquetado:** si se muestran datos precargados o un adaptador de respaldo, la interfaz debe etiquetarlo explícitamente como modo demo.
+
+## 3. Reproducir la demo con texto
+
+1. Ejecuta la semilla descrita en el [README](../README.md).
+2. Consulta cada evaluación para obtener sus preguntas en orden. Usa [demo_answers.json](demo_answers.json) para construir el campo `answers` de las entregas iniciales y posteriores.
+3. En las respuestas iniciales de `est-01` y `est-02`, el paso `1/2+1/3=2/5` permite mostrar la hipótesis de dificultad con fracciones equivalentes. Revisa el paso y registra la verificación docente para aceptar la propuesta.
+4. Aprueba el grupo, solicita una recomendación y registra el refuerzo tras aprobarla. Envía las respuestas de reevaluación para ver el cambio en la habilidad medida.
+5. Para demostrar la revisión de OCR sin activar el proveedor, reserva uno de los cinco estudiantes y carga un archivo ficticio en vez de enviar su texto inicial. La entrega quedará en `needs_review` hasta que el docente confirme las transcripciones.

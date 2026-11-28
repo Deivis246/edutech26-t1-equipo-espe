@@ -8,6 +8,8 @@ No se limita a entregar una nota: reconoce respuestas de pruebas manuscritas (im
 
 > **Propuesta de valor:** Pasar de una calificación aislada a un seguimiento basado en habilidades, evidencia de respuestas y comparación antes/después.
 
+Las dificultades de prerrequisitos aparecen como hipótesis separadas de los errores observados en la rúbrica. Una propuesta muestra el paso exacto, el concepto relacionado y una actividad de verificación. Los hallazgos aceptados por el docente pueden alimentar grupos de refuerzo.
+
 ---
 
 ## Problema
@@ -49,24 +51,9 @@ Después de calificar una prueba, al docente le resulta difícil identificar con
 
 ## Arquitectura
 
-```text
-React + TypeScript + Vite (/frontend)
-        │ REST / JSON (OpenAPI)
-        ▼
-Python + FastAPI (/backend) ──────────► PostgreSQL (Neon / Local)
-  ├── Motor de evaluación (SymPy)       └── File Storage (Local / Vercel Blob)
-  └── Reglas de negocio / Estado
-        │                                     ▲
-        │ POST Webhook (N8N_WEBHOOK_URL)      │ HTTP Request / Callback interno
-        ▼                                     │
-   n8n Workflows (/n8n) ──► Proveedor IA / Visión (OCR + Clasificación)
-        ├── process_submission.json (incluye ruta needs_review y Error Trigger)
-        └── generate_recommendations.json
-```
+React consume la API de FastAPI. FastAPI administra PostgreSQL, archivos, calificación con SymPy y diagnóstico asistido por IA. n8n recibe los IDs de los trabajos y llama al backend mediante callbacks autenticados. El modo local puede ejecutar el mismo flujo con texto digitado y datos ficticios.
 
-**Decisión de consistencia:** **FastAPI** es el backend único en el MVP (no mezclar Express y FastAPI). **n8n** orquesta el procesamiento asíncrono (OCR, evaluación, revisión y recomendaciones). **PostgreSQL** es la fuente persistente de datos; las imágenes no se guardan como binarios en tablas SQL.
-
-Ver detalles completos en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`docs/API_CONTRACTS.md`](docs/API_CONTRACTS.md).
+Ver [arquitectura](docs/ARCHITECTURE.md) y [contratos de la API](docs/API_CONTRACTS.md).
 
 ---
 
@@ -80,7 +67,7 @@ Ver detalles completos en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`doc
 | IA / Visión | Proveedor multimodal / OCR (con adaptador de respaldo para demo) |
 | Automatización | n8n (`n8n/process_submission.json`, `n8n/generate_recommendations.json`) |
 | Base de datos | PostgreSQL (Neon serverless / local) |
-| Almacenamiento de archivos | Carpeta local controlada / Vercel Blob |
+| Almacenamiento de archivos | Carpeta local controlada |
 
 ---
 
@@ -94,9 +81,11 @@ Ver detalles completos en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`doc
 ├── LICENSE                       # Licencia MIT
 ├── .env.example                  # Variables de entorno (sin secretos)
 ├── .gitignore
-├── data/
-│   └── README.md                 # Dataset ficticio (5 estudiantes, 4 ejercicios) y privacidad
-├── docs/                         # Arquitectura, contratos API (17 endpoints), pruebas y demo
+├── backend/                      # FastAPI, modelo SQL, calificación y pruebas
+├── frontend/                     # Panel docente React, TypeScript y Vite
+├── database/                     # Creación de tablas y semilla ficticia
+├── data/                         # Ejemplos de respuesta y privacidad
+├── docs/                         # Arquitectura, contratos, pruebas y demo
 └── n8n/                          # Workflows exportables de n8n (sin credenciales)
     ├── process_submission.json
     ├── generate_recommendations.json
@@ -112,19 +101,45 @@ Ver detalles completos en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`doc
 * **Asignatura:** Matemáticas de secundaria (operaciones inversas, suma de fracciones, propiedad distributiva, traducción verbal-algebraica).
 * **Escala verificable:** 1 clase ficticia de **5 estudiantes**, **1 evaluación inicial de 4 ejercicios** (plantilla numerada con fotos claras) y **1 reevaluación enlazada**.
 
-## Configuración (`.env`)
+## Ejecutar el backend local
 
-1. Copiar `.env.example` a `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-2. Configurar `DATABASE_URL`, `N8N_WEBHOOK_URL`, `INTERNAL_API_TOKEN`, las credenciales del proveedor de Visión/LLM (o modo adaptador/demo) y `VITE_API_BASE_URL`.
+Desde la raíz del repositorio, usa Python 3.12 o superior y una base PostgreSQL vacía para la demo. Los comandos siguientes usan PowerShell.
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+Copy-Item .env.example .env
+```
+
+Completa `DATABASE_URL` en `.env` con la conexión a tu base de demo. Deja `DEMO_MOCK_AI=true` y `N8N_WEBHOOK_URL` vacío para probar el flujo local.
+
+```powershell
+.\.venv\Scripts\python.exe -m database.init_demo --seed
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+Abre `http://127.0.0.1:8000/docs` para consultar y ejecutar las rutas. El script de semilla muestra los IDs de las evaluaciones. [Ejemplos de la demo](data/README.md) · [Pruebas del backend](docs/TEST_PLAN.md)
+
+## Abrir el panel docente local
+
+Con FastAPI activo en el puerto `8000`, ejecuta estos comandos desde otra terminal en la raíz del repositorio.
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+Abre `http://127.0.0.1:5173`. El panel consume la API real y usa los datos ficticios de PostgreSQL en modo demo. Abre una evaluación semilla, selecciona un estudiante en **Entregas** y pulsa **Usar respuestas de ejemplo** para recorrer el flujo. Si configuraste `DEMO_API_TOKEN`, introdúcelo desde el indicador de conexión del panel.
+
+Ejecuta `npm run build` dentro de `frontend/` para comprobar los tipos y generar la compilación. En desarrollo, Vite reenvía `/api` y `/health` a FastAPI. Para servir la compilación, configura esas rutas en el proxy de tu servidor o establece `VITE_API_BASE_URL` con la URL completa de la API antes de compilar. Configura también el retorno a `index.html` para las rutas del panel.
 
 ## Workflows n8n
 
-Los workflows exportables sin secretos están en [`n8n/`](n8n/):
-* [`n8n/process_submission.json`](n8n/process_submission.json) — Procesamiento de prueba cargada (OCR/visión → validación de confianza/`needs_review` → calificación/SymPy → clasificación → persistencia).
-* [`n8n/generate_recommendations.json`](n8n/generate_recommendations.json) — Generación de recomendaciones por grupo/habilidad en estado `proposed`.
+Los workflows exportables están en [`n8n/`](n8n/).
+
+* [Procesar entrega](n8n/process_submission.json) invoca OCR o texto digitado, evaluación, diagnóstico y persistencia en FastAPI.
+* [Generar recomendaciones](n8n/generate_recommendations.json) crea propuestas del catálogo para grupos aprobados.
 
 Consulta [`n8n/README.md`](n8n/README.md) para instrucciones de importación y variables.
 

@@ -1,23 +1,19 @@
-# Diccionario de Datos — FALLARAÍZ (PostgreSQL)
+# Modelo de datos de FALLARAÍZ
 
-Modelo de datos mínimo para soportar calificación asistida, revisión de incertidumbre (`needs_review`), diagnóstico por habilidades (con pertenencia múltiple), recomendaciones, intervenciones y comparativa longitudinal.
+`backend/app/models.py` contiene el esquema PostgreSQL. `python -m database.init_demo --seed` crea las tablas de una base vacía y agrega un curso ficticio, estudiantes, catálogo, evaluación inicial y reevaluación. Ejecutar la semilla otra vez conserva esos datos.
 
-## Entidades principales (12 entidades)
+| Tabla | Contenido |
+| --- | --- |
+| `classes`, `students` | Cursos de la demo, docente de referencia y códigos de estudiantes. |
+| `assessments` | Curso, asignatura, tema, subtema, nivel, estado y evaluación inicial enlazada mediante `baseline_assessment_id`. |
+| `questions` | Posición, tipo, respuesta esperada, puntaje máximo, habilidad, rúbrica y su versión. |
+| `knowledge_concepts` | Conceptos y habilidades, errores observables y actividades de verificación. |
+| `concept_relations` | Relación curricular entre un objetivo y un prerrequisito. |
+| `submissions` | Entrega por estudiante y evaluación, origen (`typed` o `file`), referencia de archivo y estado del intento. |
+| `answer_analysis` | Transcripción original y corregida, criterios, puntaje, evidencia, señal de confianza y revisión docente. |
+| `findings` | Dificultad esperada o prerrequisito adicional, paso citado, relación curricular, actividad de verificación y decisión. |
+| `groups`, `group_members` | Propuestas de grupo por concepto, estudiantes con evidencia aceptada y aprobación docente. |
+| `recommendations` | Una propuesta por grupo aprobado, con objetivo, actividad, justificación y estado. |
+| `interventions` | Actividad aplicada, fecha y participantes, enlazada a su recomendación. |
 
-| Entidad | Campos principales / relación |
-| :--- | :--- |
-| `Student` | `id`, `display_name`, `class_id` (en demo se usan estudiantes ficticios). |
-| `Class / Course` | `id`, `name`, `subject`, `teacher_id`. |
-| `Assessment` | `id`, `title`, `subject`, `class_id`, `status`, `created_at`, `baseline_assessment_id` (nullable). |
-| `Question` | `id`, `assessment_id`, `statement`, `question_type`, `max_score`, `expected_answer`, `skill_id`, `rubric_json`. |
-| `Submission` | `id`, `assessment_id`, `student_id`, `file_ref`, `processing_status`, `submitted_at`. |
-| `AnswerAnalysis` | `id`, `submission_id`, `question_id`, `recognized_text`, `score`, `max_score`, `confidence`, `review_required`, `evidence`, `error_category`. |
-| `Skill` | `id`, `name`, `description`. |
-| `StudentSkillResult` | `id`, `submission_id`, `student_id`, `skill_id`, `score_ratio`, `evidence_summary`. |
-| `Group / GroupMember` | `group_id`, `skill_id`, `label`; `group_member` enlaza `student_id` y `group_id` (permite pertenencia múltiple). |
-| `Recommendation` | `id`, `group_id`, `activity_title`, `instructions`, `rationale`, `status` (`proposed`/`approved`/`rejected`). |
-| `Intervention` | `id`, `recommendation_id`, `date_applied`, `notes`, `participant_ids`. |
-| `Comparison` | Calculada desde resultados vinculados por `baseline_assessment_id`; snapshot opcional para auditoría. |
-
-## Regla de simplificación
-Durante la hackathon pueden consolidarse tablas auxiliares si acelera la entrega, pero **deben conservarse intactas las relaciones** entre evaluación inicial, reevaluación (`baseline_assessment_id`), estudiante y habilidad. Los binarios de imágenes/PDF no se almacenan dentro de PostgreSQL, sino mediante `file_ref`.
+Los archivos se referencian por `file_ref` y se guardan fuera de PostgreSQL. Los resultados por habilidad y la comparativa se calculan desde `answer_analysis`; el historial de intervenciones se guarda en PostgreSQL.
