@@ -11,9 +11,9 @@ from starlette.datastructures import UploadFile as FormUpload
 
 from .assessments import Config, DB, get_or_404, questions_for
 from .findings import extra_candidates, replace_findings
-from .grading import ENGINE_VERSION, Grade, grade
+from .grading import ENGINE_VERSION, Grade, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Question, Student, Submission, now
-from .processing import STALE_AFTER, apply_grade, dispatch_submission, process_submission
+from .processing import STALE_AFTER, apply_grade, dispatch_submission, grade_file_answer, index_file_answers, process_submission
 from .schemas import AnalysisReview, AnalysisView, SubmissionAnalysis, SubmissionInput, SubmissionView
 from .storage import save_upload
 
@@ -226,26 +226,45 @@ def original_file(id: UUID, db: DB, settings: Config):
 def transcribe_missing(id: UUID, db: DB, settings: Config):
     from . import provider
     item = get_or_404(db, Submission, id)
-    if item.source != "file" or item.processing_status != "needs_review":
+    if item.source != "file" or not item.file_ref or item.processing_status != "needs_review":
         raise HTTPException(409, "Selecciona una entrega con archivo pendiente de revisión.")
+    attempt_id = item.attempt_id
+    assessment = get_or_404(db, Assessment, item.assessment_id)
+    configuration_version = assessment.configuration_version
+    questions = {question.id: question for question in questions_for(db, assessment.id)}
     try:
         extracted = provider.extract(settings, settings.local_upload_dir / item.file_ref,
-                                     item.file_mime, questions_for(db, item.assessment_id))
+                                     item.file_mime, list(questions.values()))
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(422, "No se pudo leer el archivo original. Puedes completar la revisión manualmente.") from exc
-    available = {answer.question_id: answer for answer in extracted.answers if answer.text.strip()}
-    updated = 0
+    available = index_file_answers(extracted, questions)
+    db.refresh(assessment, with_for_update=True)
+    item = db.get(Submission, id, populate_existing=True, with_for_update=True)
+    if (item is None or item.attempt_id != attempt_id or item.processing_status != "needs_review"
+            or assessment.configuration_version != configuration_version):
+        raise HTTPException(409, "La entrega o la evaluación cambió mientras se leía el archivo. Actualiza la página e inténtalo de nuevo.")
+    updated = []
     for record in db.scalars(select(Analysis).where(Analysis.submission_id == id).with_for_update()):
         answer = available.get(record.question_id)
-        if answer and record.review_required and not record.recognized_text and record.corrected_text is None and record.reviewed_at is None:
+        if answer and answer.text and record.review_required and not record.recognized_text and record.corrected_text is None and record.reviewed_at is None:
+            question = questions[record.question_id]
+            if record.rubric_version != question.rubric_version:
+                raise HTTPException(409, "La rúbrica cambió. Usa «Recalificar pruebas» en Entregas.")
             record.recognized_text = answer.text
             record.confidence = answer.confidence
-            record.evidence = "Comprueba los símbolos de la transcripción con el archivo original."
-            updated += 1
-    db.commit()
+            record.engine_version = ENGINE_VERSION
+            result = grade_file_answer(settings, question, answer)
+            apply_grade(record, result)
+            updated.append((record, question, result))
     if not updated:
         raise HTTPException(422, "No se identificaron nuevas respuestas numeradas. Puedes transcribirlas en Revisar respuesta.")
-    return {"updated": updated}
+    proposals = extra_candidates(settings, db, [(question, record.recognized_text, result)
+                                               for record, question, result in updated])
+    for record, question, result in updated:
+        replace_findings(db, record, question, result, proposals.get(question.id, []))
+    update_review_status(db, item)
+    db.commit()
+    return {"updated": len(updated)}
 
 
 @router.post("/submissions/{id}/retry", response_model=SubmissionView, status_code=202)
@@ -308,8 +327,9 @@ def review(id: UUID, payload: AnalysisReview, db: DB, settings: Config):
         raise HTTPException(409, "Revoca los hallazgos aceptados en esta respuesta antes de cambiar la transcripción.")
     if changed or resolving:
         text = payload.corrected_text
-        record.corrected_text = text
     result = grade(question, text)
+    if changed or resolving:
+        record.corrected_text = display_transcription(text)
     if payload.score is not None:
         if payload.score > record.max_score or not payload.note:
             raise HTTPException(422, "El puntaje manual debe estar dentro de la rúbrica y tener una justificación.")
@@ -317,10 +337,16 @@ def review(id: UUID, payload: AnalysisReview, db: DB, settings: Config):
     else:
         outcome = result
     if changed or resolving:
-        proposals = extra_candidates(settings, db, [(question, text, result)])
+        proposals = extra_candidates(settings, db, [(question, record.corrected_text, result)])
         replace_findings(db, record, question, result, proposals.get(question.id, []))
     apply_grade(record, outcome)
     record.teacher_note, record.reviewed_at = payload.note, now()
+    update_review_status(db, item)
+    db.commit()
+    return record
+
+
+def update_review_status(db, item):
     db.flush()
     remaining = db.scalar(select(Analysis.id).where(Analysis.submission_id == item.id,
                                                    Analysis.review_required.is_(True)).limit(1))
@@ -328,5 +354,3 @@ def review(id: UUID, payload: AnalysisReview, db: DB, settings: Config):
     item.updated_at = now()
     from .diagnosis import sync_groups
     sync_groups(db, item.assessment_id)
-    db.commit()
-    return record

@@ -9,7 +9,7 @@ from . import provider
 from .assessments import get_or_404, questions_for
 from .database import database
 from .findings import extra_candidates, replace_findings
-from .grading import ENGINE_VERSION, grade
+from .grading import ENGINE_VERSION, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Submission, now
 from .schemas import TypedAnswer
 
@@ -48,6 +48,25 @@ def dispatch_submission(settings, submission_id: UUID, attempt_id: UUID):
         process_submission(settings, submission_id, attempt_id)
 
 
+def index_file_answers(extracted, question_ids):
+    answers = {}
+    for answer in extracted.answers:
+        if answer.question_id in question_ids:
+            previous = answers.get(answer.question_id)
+            answers[answer.question_id] = previous.model_copy(update={"ambiguous": True}) if previous else answer
+    return answers
+
+
+def grade_file_answer(settings, question, answer):
+    if answer is None or not answer.text:
+        return grade(question, "", review_reason="No se identificó una respuesta para este ejercicio. Comprueba el archivo original.")
+    if answer.ambiguous:
+        return grade(question, answer.text, review_reason="Hay símbolos dudosos o líneas que no se pudieron asignar con seguridad a esta pregunta. Comprueba el archivo original.")
+    if answer.confidence < settings.ocr_confidence_threshold:
+        return grade(question, answer.text, review_reason="La lectura del archivo fue poco clara. Confirma los números y símbolos reconocidos.")
+    return grade(question, answer.text)
+
+
 def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regrade=False):
     factory = database(settings)
     with factory.begin() as session:
@@ -74,31 +93,26 @@ def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regra
                     session.execute(delete(Analysis).where(Analysis.id.in_(obsolete_ids)))
             if item.source == "typed":
                 parsed = [TypedAnswer.model_validate(value) for value in item.typed_answers]
-                answers = {value.question_id: (value.text, None, False) for value in parsed}
+                answers = {value.question_id: value for value in parsed}
             else:
                 extracted = provider.extract(settings, settings.local_upload_dir / item.file_ref,
                                              item.file_mime, questions)
-                answers = {}
-                for value in extracted.answers:
-                    if value.question_id not in expected_ids:
-                        continue
-                    if value.question_id in answers:
-                        text, confidence, _ = answers[value.question_id]
-                        answers[value.question_id] = (text, confidence, True)
-                    else:
-                        ambiguous = value.ambiguous or not value.text or value.confidence < settings.ocr_confidence_threshold
-                        answers[value.question_id] = (value.text, value.confidence, ambiguous)
+                answers = index_file_answers(extracted, expected_ids)
             ready = []
             for question in questions:
-                text, confidence, ambiguous = answers.get(question.id, ("", None, True))
+                answer = answers.get(question.id)
+                text = answer.text if answer else ""
+                confidence = answer.confidence if answer and item.source == "file" else None
                 previous_analysis = previous.get(question.id)
                 corrected_text = previous_analysis.corrected_text if previous_analysis else None
-                grading_text = corrected_text if corrected_text is not None else text
-                grading_ambiguous = ambiguous if corrected_text is None else False
-                result = grade(question, grading_text, ambiguous=grading_ambiguous)
-                if not grading_text and item.source == "file":
-                    result.evidence = "No se identificó una respuesta para este ejercicio. Revisa el original."
-                ready.append((question, text, confidence, result, previous_analysis, corrected_text))
+                if corrected_text is not None:
+                    result = grade(question, corrected_text)
+                elif item.source == "file":
+                    result = grade_file_answer(settings, question, answer)
+                else:
+                    result = grade(question, text)
+                visible_text = display_transcription(text) if item.source == "file" else text
+                ready.append((question, visible_text, confidence, result, previous_analysis, corrected_text))
             proposals = extra_candidates(settings, session, [(q, corrected if corrected is not None else text, result)
                                                                for q, text, _, result, _, corrected in ready])
             session.refresh(item, with_for_update=True)

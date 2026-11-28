@@ -32,7 +32,7 @@ Después de calificar una prueba, al docente le resulta difícil identificar con
 
 ### 2. Evidencia observable dentro del producto
 * Cada puntaje y error sugerido muestra la **transcripción reconocida**, la **evidencia textual/paso** que lo sustenta, la **habilidad asociada** y el **nivel de confianza**.
-* **No se confunde texto no reconocido con respuesta incorrecta:** si la lectura OCR/visión tiene baja confianza, la prueba pasa a **`needs_review`** (sin asignar cero automáticamente) mostrando imagen y transcripción tentativa al docente.
+* **Calificación automática y revisión excepcional.** Una respuesta legible y comparable recibe la nota de su rúbrica, sea correcta o incorrecta. Solo se pide revisión si falta una lectura fiable, no está claro a qué pregunta corresponde el texto o la respuesta final no se puede interpretar para asignar los puntos. La entrega muestra el motivo junto al archivo y conserva las notas de las demás respuestas.
 * **Sin sobrediagnóstico ni causalidad forzada:** se describe *"posible dificultad observada"* y la comparativa antes/después muestra cambios descriptivos verificando que las habilidades comparadas sean equivalentes.
 
 ---

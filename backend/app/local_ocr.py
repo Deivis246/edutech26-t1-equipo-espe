@@ -39,19 +39,69 @@ def pages(path, mime):
 
 
 def read_lines(image):
+    """Lee renglones y agrupa exponentes/símbolos aunque queden por encima de la línea."""
+    from PIL import ImageEnhance, ImageOps
+
+    candidates = [image]
+    # Cuaderno con cuadrícula y tinta clara: una copia en gris con contraste
+    # local suele recuperar trazos débiles sin depender de un servicio externo.
+    gray = ImageOps.grayscale(image)
+    enhanced = ImageEnhance.Contrast(ImageOps.autocontrast(gray, cutoff=1)).enhance(1.25)
+    enhanced = ImageEnhance.Sharpness(enhanced).enhance(1.35)
+    candidates.append(enhanced)
+
+    recognized = []
     with _engine_lock:
-        boxes, _ = engine()(image)
+        for candidate in candidates:
+            boxes, _ = engine()(candidate)
+            grouped = _group_rows(boxes or [])
+            score = sum(confidence for row in grouped for _, _, confidence in row)
+            count = sum(len(row) for row in grouped)
+            # The total confidence rewards both legibility and recovering more
+            # of the student's writing; coverage resolves near ties.
+            quality = (score, count, sum(len(text) for row in grouped for _, text, _ in row))
+            recognized.append((quality, grouped))
+    rows = max(recognized, key=lambda result: result[0])[1] if recognized else []
+    yield from rows
+
+
+def _group_rows(boxes):
     rows = []
     for box, text, confidence in sorted(boxes or [], key=lambda b: min(p[1] for p in b[0])):
-        top = min(p[1] for p in box)
-        height = max(p[1] for p in box) - top
-        middle = top + height / 2
-        if not rows or abs(rows[-1][0] - middle) > max(5, height * 0.55):
-            rows.append((middle, []))
-        rows[-1][1].append((min(p[0] for p in box), text, confidence))
-    for _, parts in rows:
+        left, right = min(p[0] for p in box), max(p[0] for p in box)
+        top, bottom = min(p[1] for p in box), max(p[1] for p in box)
+        height = max(1, bottom - top)
+        best_row = None
+        best_distance = float("inf")
+        for row in rows:
+            overlap = max(0, min(bottom, row["bottom"]) - max(top, row["top"]))
+            overlap_ratio = overlap / max(1, min(height, row["height"]))
+            baseline_distance = abs(bottom - row["bottom"])
+            center_distance = abs((top + bottom) / 2 - row["center"])
+            # Baseline comparison keeps superscripts with their expression, but
+            # the gap limit prevents merging adjacent notebook lines.
+            same_line = (overlap_ratio >= 0.28 or
+                         baseline_distance <= max(height, row["height"]) * 0.62 or
+                         center_distance <= max(height, row["height"]) * 0.48)
+            distance = min(baseline_distance, center_distance)
+            if same_line and distance < best_distance:
+                best_row, best_distance = row, distance
+        if best_row is None:
+            rows.append({"top": top, "bottom": bottom, "height": height,
+                         "center": (top + bottom) / 2, "parts": []})
+            best_row = rows[-1]
+        best_row["parts"].append((left, text, confidence))
+        best_row["top"] = min(best_row["top"], top)
+        best_row["bottom"] = max(best_row["bottom"], bottom)
+        best_row["height"] = max(best_row["height"], height)
+        best_row["center"] = (best_row["top"] + best_row["bottom"]) / 2
+
+    result = []
+    for row in sorted(rows, key=lambda item: item["top"]):
+        parts = row["parts"]
         parts.sort()
-        yield parts
+        result.append(parts)
+    return result
 
 
 def rendered_line(parts):
@@ -76,7 +126,7 @@ def extract(path, mime, questions):
             marker = re.match(r"^\s*(\d{1,2})\s*(?:[)）：:]|\.(?!\d))\s*(.*)$", line)
             inferred = False
             # A bare left-hand number next to text can be a misread question label.
-            if not marker and len(parts) > 1 and first.isdigit() and left < image.width * .14:
+            if len(numbers) > 1 and not marker and len(parts) > 1 and first.isdigit() and left < image.width * .14:
                 marker = re.match(r"^(\d{1,2})\s+(.+)$", line)
                 inferred = marker is not None
             if marker and int(marker[1]) in numbers:

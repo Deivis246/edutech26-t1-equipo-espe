@@ -133,7 +133,7 @@ function SubmissionForm({ exam, students, existing, onUploaded }: {
       </button>
       {chosenFile && <span className="muted"><small>Archivo listo: {chosenFile.name}</small></span>}
     </div>
-    <Notice>Al registrar la entrega, el sistema analiza el archivo y prepara la transcripción para revisión docente.</Notice>
+    <Notice>El archivo se guarda para la calificación automática desde Entregas.</Notice>
     <ErrorBox error={save.error} />
     <div className="actions"><button className="button button-primary" disabled={save.isPending || !selected || !chosenFile}>
       <Icon name="upload-simple" />{save.isPending ? 'Subiendo archivo…' : 'Guardar archivo'}
@@ -310,7 +310,7 @@ export function Submissions() {
       {hasAlerts && <div className="exam-tab-notices">
         <ErrorBox error={submissions.error ?? students.error ?? gradeBatch.error ?? deleteDelivery.error} />
         {uploadSuccess && <Notice tone="success"><Icon name="check-circle" />{uploadSuccess}</Notice>}
-        {hasStaleGrades && <Notice tone="warning">La configuración del examen cambió. Estas calificaciones deben actualizarse con la rúbrica vigente.</Notice>}
+        {hasStaleGrades && <Notice tone="warning">Hay entregas calificadas con una configuración o versión anterior. Puedes actualizarlas en «Recalificar pruebas».</Notice>}
         {gradeSent && <Notice tone="success">Entregas enviadas a calificar. El estado y las notas se actualizarán aquí.</Notice>}
         {exam.status === 'draft' && <Notice>Publica la evaluación para habilitar las entregas.</Notice>}
       </div>}
@@ -394,7 +394,7 @@ function ReviewAnswer({ result, question, submissionId, examId }: { result: Ques
     </div>
     <div className="form-grid">
       <div><h4>Transcripción original</h4><pre className="evidence-text">{result.recognized_text || 'Sin texto reconocido'}</pre></div>
-      <div><h4>Evidencia de calificación</h4><pre className="evidence-text">{result.evidence || 'Sin evidencia registrada'}</pre></div>
+      <div><h4>{result.review_required ? 'Motivo de revisión' : 'Evidencia de calificación'}</h4><pre className="evidence-text">{result.evidence || 'Sin evidencia registrada'}</pre></div>
       {result.corrected_text !== null && <div><h4>Transcripción docente</h4><pre className="evidence-text">{result.corrected_text || 'Respuesta en blanco'}</pre></div>}
     </div>
     {result.criteria_results.length > 0 && <ul className="compact-list in-card">{result.criteria_results.map((criterion, index) =>
@@ -402,7 +402,7 @@ function ReviewAnswer({ result, question, submissionId, examId }: { result: Ques
         <span>{criterionStates[criterion.status] ?? criterion.status}{criterion.points !== null ? ` · ${number.format(criterion.points)} pts` : ''}</span>
       </li>)}</ul>}
     {!editing && <div className="actions"><button className="button button-secondary" type="button" onClick={() => { setEditing(true); setSaved(false) }}>
-      <Icon name="pencil-simple" />{result.review_required ? 'Revisar respuesta' : 'Editar revisión'}
+      <Icon name="pencil-simple" />{result.review_required ? 'Revisar respuesta' : 'Ajustar calificación'}
     </button></div>}
     {saved && <Notice tone="success">Se guardó la revisión docente.</Notice>}
     {editing && <form className="question-editor stack" onSubmit={submit}>
@@ -426,7 +426,7 @@ export function SubmissionReview() {
   const query = useApi<Analysis>(keys.analysis(submissionId), `/submissions/${submissionId}/analysis`, {
     enabled: Boolean(submissionId), poll: data => data && processing(data.submission.processing_status) ? 1500 : false,
   })
-  const retry = useSave([keys.analysis(submissionId), keys.submissions(exam.id)])
+  const retry = useSave([keys.analysis(submissionId), keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
   if (query.isPending) return <Loading label="Cargando entrega…" />
   if (!query.data) return <ErrorBox error={query.error} />
   const data = query.data
@@ -443,7 +443,7 @@ export function SubmissionReview() {
       <ErrorBox error={query.error ?? retry.error ?? list.error} />
       {waiting && <Loading label="Procesando la entrega…" />}
       {state === 'pending' && <Notice>Archivo recibido. La calificación comenzará cuando el profesor pulse «Mandar a calificar».</Notice>}
-      {state === 'needs_review' && <Notice tone="warning">El puntaje total está pendiente hasta que revises las respuestas marcadas.</Notice>}
+      {state === 'needs_review' && <Notice tone="warning">Las respuestas que se pudieron leer e interpretar ya tienen nota. El total se calculará al resolver las respuestas marcadas.</Notice>}
       {state === 'failed' && <Notice tone="warning">{data.submission.failure ?? 'No se pudo procesar esta entrega.'}</Notice>}
       {!waiting && state !== 'failed' && <div className="actions">
         <span className="points">Puntaje total · {data.total_score === null ? 'Pendiente' : `${number.format(data.total_score)} / ${number.format(data.max_score)}`}</span>

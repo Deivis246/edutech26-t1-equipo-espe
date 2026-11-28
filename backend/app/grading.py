@@ -9,10 +9,13 @@ from .models import Question
 from .schemas import Criterion, CriterionResult, Rubric
 
 
-ENGINE_VERSION = "1.4.0"
+ENGINE_VERSION = "1.5.2"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
-TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9"})
+TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9", "（": "(", "）": ")", "ｘ": "x", "Ｘ": "x", "＋": "+", "－": "-", "＊": "*"})
+MATH_ERRORS = (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError)
+FINAL_LABEL = re.compile(r"^(?:respuesta(?:\s+final)?|resultado|rpta\.?)\s*[:：=]\s*", re.IGNORECASE)
+UNREADABLE_FINAL = "No se pudo interpretar la respuesta final. Revisa los símbolos o asigna un puntaje manual."
 
 
 def term(node: ast.expr):
@@ -57,7 +60,7 @@ def term(node: ast.expr):
 
 
 def polynomial(text: str):
-    compact = re.sub(r"\s+", "", text.translate(TRANSLATION)).lower()
+    compact = normalize_math_notation(text)
     tokens = TOKENS.findall(compact)
     if not tokens or len(tokens) > 36 or "".join(tokens) != compact:
         raise ValueError("Expresión no compatible.")
@@ -77,7 +80,7 @@ def polynomial(text: str):
     return result
 
 
-def canonical(line: str):
+def canonical(line: str, *, allow_false_equality: bool = False):
     parts = line.split("=")
     if len(parts) == 1:
         return "expression", polynomial(parts[0])
@@ -86,8 +89,11 @@ def canonical(line: str):
         difference = left - right
         if difference.degree() == 1:
             return "linear", difference.monic()
-        if left.is_ground and right.is_ground and difference.is_zero:
-            return "expression", right
+        if left.is_ground and right.is_ground:
+            if difference.is_zero:
+                return "expression", right
+            if allow_false_equality:
+                return "false_equality", difference
     raise ValueError("Igualdad no compatible.")
 
 
@@ -95,7 +101,7 @@ def equivalent(candidate: str, reference: str) -> bool | None:
     try:
         actual_kind, actual = canonical(candidate)
         target_kind, target = canonical(reference)
-    except (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError):
+    except MATH_ERRORS:
         return None
     if actual_kind != target_kind:
         return None
@@ -103,7 +109,11 @@ def equivalent(candidate: str, reference: str) -> bool | None:
 
 
 def final_match(question: Question, final: str) -> bool | None:
+    """Devuelve False para una respuesta incorrecta y None si no se puede comparar."""
     reference = question.expected_answer
+    final = FINAL_LABEL.sub("", final)
+    if compact_math(final) == compact_math(reference):
+        return True
     constant_ending = r"(.+?)[+-]c"
     target = re.fullmatch(constant_ending, "".join(reference.lower().split()))
     if target and question.question_type in {"numeric", "expression", "open_response"}:
@@ -114,24 +124,105 @@ def final_match(question: Question, final: str) -> bool | None:
                 polynomial(final)
                 return False
             return polynomial(candidate[1]).diff() == derivative
-        except (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError):
+        except MATH_ERRORS:
             return None
     if question.question_type == "numeric" and "=" in final:
-        return equivalent(final.rsplit("=", 1)[1], reference)
+        final = final.rsplit("=", 1)[1]
     if question.question_type == "modeling":
         try:
             actual = tuple(map(polynomial, final.split("=")))
             expected = tuple(map(polynomial, reference.split("=")))
-        except (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError):
+        except MATH_ERRORS:
             return None
         if len(actual) != 2 or len(expected) != 2:
-            return None
+            return False if len(expected) == 2 and len(actual) == 1 else None
         return actual == expected or actual == expected[::-1]
-    return equivalent(final, reference)
+    try:
+        target_kind, target = canonical(reference)
+        actual_kind, actual = canonical(final, allow_false_equality=True)
+    except MATH_ERRORS:
+        return None
+    if question.question_type == "equation" and target_kind == "linear" and actual_kind == "expression" and actual.is_ground:
+        return target.eval(actual.nth(0)) == 0
+    return actual_kind == target_kind and actual == target
 
 
 def lines(text: str) -> list[str]:
     return [step.strip() for step in re.split(r"[\n;]", text) if step.strip()]
+
+
+def grading_lines(text: str, problem: str = "") -> list[str]:
+    """Separa la copia del problema, repara exponentes partidos y quita duplicados."""
+    repaired = repair_lines(text)
+    if not repaired:
+        return []
+    if problem.strip() and compact_math(repaired[0]) == compact_math(problem):
+        repaired.pop(0)
+
+    # Mantiene la última aparición para que la última línea siga siendo la
+    # respuesta final, pero una misma operación no pueda sumar puntos dos veces.
+    result = []
+    seen = set()
+    for step in reversed(repaired):
+        key = compact_math(step)
+        if key and key not in seen:
+            seen.add(key)
+            result.append(step)
+    return list(reversed(result))
+
+
+def repair_lines(text: str) -> list[str]:
+    steps = [line.strip() for line in text.splitlines() if line.strip()] if "\n" in text else lines(text)
+    repaired = []
+    for index, step in enumerate(steps):
+        step = re.sub(r"([x)])\s*([0-6])(?=\s*(?:$|[+\-*/=)]))", r"\1^\2", step,
+                      flags=re.IGNORECASE)
+        # Algunas detecciones locales separan el exponente en un renglón aparte.
+        if re.fullmatch(r"[0-6]", step) and repaired:
+            previous = repaired[-1]
+            previous_compact = compact_math(previous)
+            if index < len(steps) - 1 and previous_compact.endswith("^" + step):
+                continue
+            if previous.endswith("^"):
+                repaired[-1] = previous + step
+                continue
+            next_is_expression = index + 1 < len(steps) and bool(re.search(r"[a-zA-Z(]", steps[index + 1]))
+            if next_is_expression and re.search(r"[)\]x]$", previous) and "^" not in previous:
+                repaired[-1] = previous + "^" + step
+                continue
+        repaired.append(step)
+    return repaired
+
+
+def display_transcription(text: str) -> str:
+    """Limpia repeticiones visibles y artefactos, manteniendo la copia inicial del problema."""
+    repaired = repair_lines(text)
+    if not repaired:
+        return ""
+    first, rest = repaired[0], []
+    seen = {compact_math(first)}
+    for step in reversed(repaired[1:]):
+        key = compact_math(step)
+        if key and key not in seen:
+            seen.add(key)
+            rest.append(step)
+    return "\n".join([first, *reversed(rest)])
+
+
+def compact_math(text: str) -> str:
+    return normalize_math_notation(text)
+
+
+def normalize_math_notation(text: str) -> str:
+    compact = re.sub(r"\s+", "", text.translate(TRANSLATION)).casefold().replace("**", "^")
+    # RapidOCR sometimes loses superscript positioning and returns x2 instead of x².
+    return re.sub(r"([x)])([0-6])(?=$|[+\-*/=)])", r"\1^\2", compact)
+
+
+def same_expression(candidate: str, reference: str) -> bool:
+    if compact_math(candidate) == compact_math(reference):
+        return True
+    return equivalent(candidate, reference) is True
 
 
 def criterion_matches(step: str, criterion: Criterion) -> bool:
@@ -152,18 +243,14 @@ class Grade:
     criteria_results: list[CriterionResult]
 
 
-def grade(question: Question, text: str, *, ambiguous: bool = False) -> Grade:
-    steps = lines(text)
-    if ambiguous:
-        return Grade(None, True, "La transcripción requiere confirmación docente.", None, [])
+def grade(question: Question, text: str, *, ambiguous: bool = False, review_reason: str | None = None) -> Grade:
+    if review_reason or ambiguous:
+        return Grade(None, True, review_reason or "La lectura contiene símbolos o líneas que necesitan confirmación.", None, [])
+    rubric = Rubric.model_validate(question.rubric)
+    steps = grading_lines(text, rubric.problem)
     if not steps:
         return Grade(0, False, "Respuesta en blanco confirmada.", "respuesta_en_blanco", [])
 
-    rubric = Rubric.model_validate(question.rubric)
-    if rubric.answer_points is not None:
-        # A substitution and its differential can appear together on one line.
-        procedure_lines = text.splitlines() if "\n" in text else lines(text)
-        steps = [step.strip() for step in procedure_lines if step.strip()]
     final = steps[-1]
     matches = final_match(question, final)
     if rubric.answer_points is not None:
@@ -181,15 +268,15 @@ def grade(question: Question, text: str, *, ambiguous: bool = False) -> Grade:
             criteria.append(CriterionResult(label=criterion.label, status="not_verified", points=None, evidence=None))
 
     if matches is True:
-        if reference_procedure_has_conflict(steps, question.expected_answer):
-            return Grade(None, True, "El resultado coincide, pero el procedimiento contiene un paso incompatible.",
-                         None, criteria)
         if rubric.partial_credit and any(item.status == "not_verified" for item in criteria):
-            return Grade(None, True, "El resultado coincide. El docente debe comprobar los criterios del procedimiento.",
-                         None, criteria)
+            missing_points = sum(criterion.points for criterion, result in zip(rubric.criteria, criteria)
+                                 if result.status == "not_verified")
+            score = max(0, round(question.max_score - missing_points, 4))
+            return Grade(score, False, "La respuesta final coincide. El procedimiento recibió los puntos de los pasos comprobados.",
+                         "procedimiento_incompleto", criteria)
         return Grade(question.max_score, False, final, None, criteria)
     if matches is None:
-        return Grade(None, True, "No pude comparar automáticamente esta forma de respuesta. Confirma la transcripción o califícala manualmente.", None, criteria)
+        return Grade(None, True, UNREADABLE_FINAL, None, criteria)
 
     score = 0.0
     if rubric.partial_credit:
@@ -201,8 +288,6 @@ def weighted_grade(question, rubric, steps, matches):
     def normalize(line):
         return "".join(line.translate(TRANSLATION).casefold().split()).replace(";", ",").replace("**", "^")
 
-    if normalize(steps[-1]) == normalize(question.expected_answer):
-        matches = True
     process_points = question.max_score - rubric.answer_points
     available = list(steps[:-1])
     results = []
@@ -211,32 +296,19 @@ def weighted_grade(question, rubric, steps, matches):
     if len(references) > 1 and normalize(references[-1]) == normalize(question.expected_answer):
         references.pop()
     for index, reference in enumerate(references, 1):
-        match = next((i for i, line in enumerate(available) if normalize(line) == normalize(reference)), None)
+        match = next((i for i, line in enumerate(available)
+                      if normalize(line) == normalize(reference)), None)
+        if match is None:
+            match = next((i for i, line in enumerate(available)
+                          if same_expression(line, reference)), None)
         evidence = available.pop(match) if match is not None else None
         count += int(evidence is not None)
         results.append(CriterionResult(label=f"Paso {index}", status="verified" if evidence else "not_verified",
                                        points=process_points / len(references) if evidence else 0, evidence=evidence))
     if matches is None and rubric.answer_points:
-        return Grade(None, True, "No pude interpretar automáticamente la respuesta final. Confirma la transcripción o califícala manualmente.", None, results)
-    if matches is True and process_points and available and count < len(references):
-        return Grade(None, True, "La respuesta final coincide, pero los pasos no coinciden con la rúbrica. Puede ser un procedimiento alternativo; revísalo para reconocer su validez.", None, results)
+        return Grade(None, True, UNREADABLE_FINAL, None, results)
     score = rubric.answer_points if matches else 0
     if references:
         score += process_points * count / len(references)
     return Grade(min(question.max_score, round(score, 6)), False, steps[-1],
                  None if score >= question.max_score else "procedimiento_incompleto" if matches else "resultado_no_equivalente", results)
-
-
-def reference_procedure_has_conflict(steps: list[str], answer: str) -> bool:
-    for step in steps:
-        if step != steps[-1] and equivalent(step, answer) is False:
-            return True
-        if step.count("=") == 1:
-            left, right = step.split("=")
-            try:
-                first, second = map(polynomial, (left, right))
-            except (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError):
-                continue
-            if first.is_ground and second.is_ground and first != second:
-                return True
-    return False

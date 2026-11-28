@@ -50,7 +50,19 @@ class MathTests(TestCase):
         self.assertEqual(outcome.score, 0.5)
         self.assertEqual(outcome.criteria_results[0].evidence, "3/6 + 2/6")
         self.assertIsNone(grade(question, "?", ambiguous=True).score)
-        self.assertIsNone(grade(question, "5/6").score)
+        self.assertEqual(grade(question, "5/6").score, 1.5)
+
+    def test_readable_error_is_graded_and_unclear_answer_requires_review(self):
+        question = Question(question_type="equation", expected_answer="x = 3", max_score=2, rubric={})
+        wrong = grade(question, "Respuesta final: 4")
+        self.assertEqual(wrong.score, 0)
+        self.assertFalse(wrong.review_required)
+        self.assertEqual(grade(question, "Respuesta final: 3").score, 2)
+        for text in ("x = ?", "x ="):
+            with self.subTest(text=text):
+                unresolved = grade(question, text)
+                self.assertIsNone(unresolved.score)
+                self.assertTrue(unresolved.review_required)
 
     def test_weighted_antiderivative_matches_equivalent_answer_and_procedure(self):
         question = Question(question_type="numeric", expected_answer="(x^2+1)^3/3+C", max_score=5,
