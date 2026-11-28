@@ -89,36 +89,53 @@ function FileWarningDialog({ files, close }: { files: string[]; close: () => voi
 function SubmissionForm({ exam, students, existing, onUploaded }: {
   exam: Exam; students: Student[]; existing: Submission[]; onUploaded: () => void
 }) {
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
   const uploadForm = useRef<HTMLFormElement>(null)
   const save = useSave<Submission>([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
   const [student, setStudent] = useState('')
-  const available = students.filter(item => !existing.some(submission => submission.student_id === item.id))
+  const [chosenFile, setChosenFile] = useState<File | null>(null)
+  const activeStudents = students.filter(item => item.active !== false)
+  const available = activeStudents.filter(item => !existing.some(submission => submission.student_id === item.id))
   const selected = available.find(item => item.id === student)?.id ?? available[0]?.id ?? ''
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const formData = new FormData(event.currentTarget)
-    const file = formData.get('file')
-    if (!(file instanceof File) || !file.size || !selected) return
+    if (!chosenFile || !chosenFile.size || !selected) return
+    const formData = new FormData()
+    formData.set('file', chosenFile)
     formData.set('assessment_id', exam.id)
     formData.set('student_id', selected)
     save.mutate({ path: '/submissions', data: formData }, { onSuccess: () => {
       uploadForm.current?.reset()
+      setChosenFile(null)
       onUploaded()
     } })
   }
 
-  if (!available.length) return <Empty title="El curso está al día" detail="Cada estudiante tiene una entrega para esta evaluación." icon="check-circle" />
+  if (!available.length) return <Empty title="El curso está al día" detail="Cada estudiante activo tiene una entrega para esta evaluación." icon="check-circle" />
   return <form ref={uploadForm} className="stack" onSubmit={submit}>
     <Field label="Estudiante"><select required value={selected} onChange={event => setStudent(event.target.value)}>
       {available.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}
     </select></Field>
-    <Field label="Archivo de la evaluación" hint="Sube una foto clara (PNG o JPG) o un PDF con las respuestas del estudiante.">
-      <input type="file" name="file" accept="image/png,image/jpeg,application/pdf" required />
+    <Field label="Archivo de la evaluación" hint="Sube una foto clara (PNG o JPG) o un PDF con las respuestas del estudiante. En celular puedes usar directamente la cámara.">
+      <input ref={fileRef} type="file" name="file" accept="image/png,image/jpeg,application/pdf"
+        onChange={event => setChosenFile(event.target.files?.[0] ?? null)} />
     </Field>
+    <div className="actions">
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="sr-only"
+        onChange={event => {
+          const file = event.target.files?.[0] ?? null
+          if (file) setChosenFile(file)
+        }} />
+      <button type="button" className="button button-secondary" onClick={() => cameraRef.current?.click()}>
+        <Icon name="camera" />Tomar foto con cámara
+      </button>
+      {chosenFile && <span className="muted"><small>Archivo listo: {chosenFile.name}</small></span>}
+    </div>
     <Notice>Al registrar la entrega, el sistema analiza el archivo y prepara la transcripción para revisión docente.</Notice>
     <ErrorBox error={save.error} />
-    <div className="actions"><button className="button button-primary" disabled={save.isPending || !selected}>
+    <div className="actions"><button className="button button-primary" disabled={save.isPending || !selected || !chosenFile}>
       <Icon name="upload-simple" />{save.isPending ? 'Subiendo archivo…' : 'Guardar archivo'}
     </button></div>
   </form>
@@ -136,7 +153,8 @@ function BulkSubmissionForm({ exam, students, existing, onUploaded }: {
   const [linkingKey, setLinkingKey] = useState('')
   const [previewFile, setPreviewFile] = useState<File | null>(null)
   const existingIds = new Set(existing.filter(item => item.source === 'file').map(item => item.student_id))
-  const preview = entries.map(entry => matchBulkFile(entry, students))
+  const activeStudents = students.filter(item => item.active !== false)
+  const preview = entries.map(entry => matchBulkFile(entry, activeStudents))
   const fileCounts = new Map<string, number>()
   for (const row of preview) if (row.student) fileCounts.set(row.student.id, (fileCounts.get(row.student.id) ?? 0) + 1)
   const checked = preview.map(row => {
@@ -212,7 +230,7 @@ function BulkSubmissionForm({ exam, students, existing, onUploaded }: {
         {linkingKey === row.key && <select aria-label={`Seleccionar estudiante para ${row.file.name}`} value={row.student?.id ?? ''}
           onChange={event => linkFile(row.key, event.target.value)}>
           <option value="">Selecciona un estudiante</option>
-          {students.map(student => <option key={student.id} value={student.id} disabled={existingIds.has(student.id)}>
+          {students.filter(student => student.active !== false).map(student => <option key={student.id} value={student.id} disabled={existingIds.has(student.id)}>
             {student.display_name}{existingIds.has(student.id) ? ' · ya tiene entrega' : ''}
           </option>)}
         </select>}

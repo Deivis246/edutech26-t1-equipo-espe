@@ -8,3 +8,5 @@ sympy>=1.14,<2
 rapidocr-onnxruntime>=1.4.4,<2
 pypdfium2>=4,<6
 uvicorn>=0.35,<1
+edge-tts>=7.0,<8
+gTTS>=2.5,<3

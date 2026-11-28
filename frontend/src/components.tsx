@@ -1,13 +1,17 @@
 import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router'
+import eightAcademyLogo from './assets/eight-academy-logo.png'
 
 export function Icon({ name, className = '' }: { name: string; className?: string }) {
   return <i aria-hidden="true" className={`ph ph-${name} ${className}`} />
 }
 
 export function Brand() {
-  return <span className="brand"><span className="brand-mark"><Icon name="tree-structure" /></span><span>FALLARAÍZ</span></span>
+  return <span className="brand">
+    <span className="brand-logo-wrap"><img src={eightAcademyLogo} alt="Eight Academy" /></span>
+    <span className="brand-text"><strong>FALLARAÍZ</strong><small>Eight Academy</small></span>
+  </span>
 }
 
 export function PageTitle({ title, detail, action }: { title: string; detail?: string; action?: ReactNode }) {
@@ -71,6 +75,7 @@ const labels: Record<string, [string, string]> = {
   needs_regrade: ['Recalificación pendiente', 'amber'],
   proposed: ['Propuesta', 'blue'], pending_review: ['Por validar', 'amber'], needs_more_evidence: ['Falta evidencia', 'amber'],
   accepted: ['Aceptado', 'green'], rejected: ['Descartado', 'neutral'], approved: ['Aprobado', 'green'],
+  active: ['Activo', 'green'], inactive: ['Inactivo', 'neutral'],
   equivalent_skills: ['Habilidades equivalentes', 'green'],
   partially_comparable: ['Comparación parcial', 'amber'], not_comparable: ['Evaluaciones incompatibles', 'red'],
 }

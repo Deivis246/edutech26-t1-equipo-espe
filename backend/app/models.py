@@ -33,6 +33,7 @@ class Student(Base):
     nombre2: Mapped[str] = mapped_column(String(60), default="")
     apellido1: Mapped[str] = mapped_column(String(60), default="")
     apellido2: Mapped[str] = mapped_column(String(60), default="")
+    active: Mapped[bool] = mapped_column(default=True)
 
 
 class Concept(Base):

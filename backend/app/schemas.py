@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+OptionalName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 Code = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.-]{1,80}$")]
@@ -31,9 +32,13 @@ class CourseInput(Model):
 
 class StudentInput(Model):
     nombre1: Annotated[ShortText, Field(max_length=60)]
-    nombre2: Annotated[ShortText, Field(max_length=60)]
+    nombre2: OptionalName = ""
     apellido1: Annotated[ShortText, Field(max_length=60)]
-    apellido2: Annotated[ShortText, Field(max_length=60)]
+    apellido2: OptionalName = ""
+
+
+class StudentStatusInput(Model):
+    active: bool
 
 
 class StudentView(Model):
@@ -44,6 +49,7 @@ class StudentView(Model):
     nombre2: str
     apellido1: str
     apellido2: str
+    active: bool = True
 
 
 class ConceptFields(Model):
@@ -356,3 +362,124 @@ class Comparison(Model):
     students: list[StudentProgress]
     groups: list[GroupProgress]
     note: str
+
+
+class StudentSubmissionSummary(Model):
+    submission_id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    submitted_at: datetime
+    processing_status: Literal["pending", "processing", "completed", "needs_review", "failed"]
+    total_score: float | None
+    max_score: float
+    pct: float | None
+
+
+class StudentSkillSnapshot(Model):
+    skill_id: str
+    skill_name: str
+    average_pct: float
+    attempts: int
+    baseline_pct: float | None = None
+    followup_pct: float | None = None
+    delta_pp: float | None = None
+
+
+class StudentGroupSummary(Model):
+    group_id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    skill_id: str
+    skill_name: str
+    label: str
+    status: Literal["proposed", "approved", "rejected"]
+
+
+class StudentFindingSummary(Model):
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    concept_id: str
+    concept_name: str
+    finding_type: Literal["expected_skill_gap", "additional_prerequisite_gap"]
+    observed_issue: str
+    step: str
+    status: Literal["proposed", "pending_review", "accepted", "rejected", "needs_more_evidence"]
+
+
+class StudentInterventionSummary(Model):
+    id: UUID
+    date_applied: date
+    title: str
+    notes: str
+
+
+class StudentOverview(Model):
+    student: StudentView
+    assessments_total: int
+    completed_submissions: int
+    average_pct: float | None
+    submissions: list[StudentSubmissionSummary]
+    skills: list[StudentSkillSnapshot]
+    findings: list[StudentFindingSummary]
+    groups: list[StudentGroupSummary]
+    interventions: list[StudentInterventionSummary]
+
+
+class CourseGroupMember(Model):
+    id: str
+    display_name: str
+    active: bool
+
+
+class CourseGroupView(Model):
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    skill_id: str
+    skill_name: str
+    label: str
+    status: Literal["proposed", "approved", "rejected"]
+    evidence_count: int
+    interventions_count: int
+    members: list[CourseGroupMember]
+
+
+class AssistantHistoryItem(Model):
+    role: Literal["user", "assistant"]
+    text: Text
+
+
+class ChartSeries(Model):
+    name: ShortText
+    values: list[float]
+
+
+class AssistantChart(Model):
+    type: Literal["bar", "grouped_bar", "line"]
+    title: ShortText
+    subtitle: str | None = None
+    unit: str = "%"
+    labels: list[str]
+    series: list[ChartSeries]
+
+
+class AssistantLLMResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    answer: str
+    chart: AssistantChart | None = None
+
+
+class AssistantChatRequest(Model):
+    class_id: Code
+    student_id: Code | None = None
+    message: Text
+    history: list[AssistantHistoryItem] = Field(default_factory=list, max_length=12)
+    input_mode: Literal["text", "voice"] = "text"
+
+
+class AssistantChatResponse(Model):
+    answer: str
+    chart: AssistantChart | None = None
+    provider_used: str
+    input_mode: Literal["text", "voice"]

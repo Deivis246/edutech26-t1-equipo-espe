@@ -5,6 +5,8 @@ import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useOutletC
 import { ApiError, useConnection, useCourses, useExam, useHealth } from './api'
 import { Badge, Brand, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, PageTitle, examPath } from './components'
 import { Dashboard, Assessments, Courses } from './pages/home'
+import { Students } from './pages/students'
+import { Assistant, FloatingAssistant } from './pages/assistant'
 import { AssessmentConfiguration, CreateAssessment } from './pages/configuration'
 import { Submissions, SubmissionReview } from './pages/submissions'
 import { Findings, Reinforcement } from './pages/diagnosis'
@@ -12,9 +14,10 @@ import { Progress } from './pages/progress'
 import type { Exam } from './types'
 
 const navigation = [
-  { to: '/', icon: 'squares-four', label: 'Resumen' },
-  { to: '/evaluaciones', icon: 'clipboard-text', label: 'Evaluaciones' },
-  { to: '/cursos', icon: 'users-three', label: 'Cursos' },
+  { to: '/', icon: 'squares-four', label: 'Resumen', shortLabel: 'Resumen' },
+  { to: '/evaluaciones', icon: 'clipboard-text', label: 'Evaluaciones', shortLabel: 'Pruebas' },
+  { to: '/estudiantes', icon: 'user-circle', label: 'Estudiantes', shortLabel: 'Alumnos' },
+  { to: '/cursos', icon: 'users-three', label: 'Cursos', shortLabel: 'Cursos' },
 ]
 const tabs = [
   ['configuracion', 'files', 'Configuración'],
@@ -80,6 +83,12 @@ function Shell() {
       </main>
     </div>
     {accessOpen && <AccessDialog initial={token} close={() => setAccessOpen(false)} onSave={setToken} />}
+    {!inaccessible && !unavailable && <FloatingAssistant />}
+    <nav className="mobile-bottom-nav" aria-label="Navegación móvil">
+      {navigation.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/'} className="mobile-nav-item">
+        <Icon name={item.icon} /><span>{item.shortLabel}</span>
+      </NavLink>)}
+    </nav>
   </div>
 }
 
@@ -133,6 +142,8 @@ export function App() {
     <Route element={<Shell />}>
       <Route index element={<Dashboard />} />
       <Route path="cursos" element={<Courses />} />
+      <Route path="estudiantes" element={<Students />} />
+      <Route path="asistente" element={<Assistant />} />
       <Route path="evaluaciones" element={<Assessments />} />
       <Route path="evaluaciones/nueva" element={<CreateAssessment />} />
       <Route path="evaluaciones/:id" element={<ExamLayout />}>

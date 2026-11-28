@@ -1,6 +1,6 @@
 export type Course = { id: string; name: string; subject: string; teacher_id: string }
 export type Student = {
-  id: string; class_id: string; nombre1: string; nombre2: string; apellido1: string; apellido2: string; display_name: string
+  id: string; class_id: string; nombre1: string; nombre2: string; apellido1: string; apellido2: string; display_name: string; active: boolean
 }
 export type Concept = { id: string; name: string; description: string; activity: string; observable_errors: string[] }
 export type SkillSuggestion = { skill_id: string; reason: string; prerequisites: Concept[] }
@@ -72,4 +72,46 @@ export type Comparison = {
   groups: { group_id: string; skill: string; skills: SkillProgress[] }[]
   note: string
 }
-export type Health = { status: 'ok'; ai_mode: 'demo' | 'provider'; orchestrator: 'local' | 'n8n' }
+export type Health = { status: 'ok'; ai_mode: 'demo' | 'provider'; orchestrator: 'local' | 'n8n'; ai_providers?: string[] }
+
+export type StudentSubmissionSummary = {
+  submission_id: string; assessment_id: string; assessment_title: string; submitted_at: string
+  processing_status: Processing; total_score: number | null; max_score: number; pct: number | null
+}
+export type StudentSkillSnapshot = {
+  skill_id: string; skill_name: string; average_pct: number; attempts: number
+  baseline_pct: number | null; followup_pct: number | null; delta_pp: number | null
+}
+export type StudentGroupSummary = {
+  group_id: string; assessment_id: string; assessment_title: string; skill_id: string; skill_name: string
+  label: string; status: Approval
+}
+export type StudentFindingSummary = {
+  id: string; assessment_id: string; assessment_title: string; concept_id: string; concept_name: string
+  finding_type: 'expected_skill_gap' | 'additional_prerequisite_gap'; observed_issue: string; step: string; status: EvidenceStatus
+}
+export type StudentInterventionSummary = { id: string; date_applied: string; title: string; notes: string }
+export type StudentOverview = {
+  student: Student; assessments_total: number; completed_submissions: number; average_pct: number | null
+  submissions: StudentSubmissionSummary[]; skills: StudentSkillSnapshot[]; findings: StudentFindingSummary[]
+  groups: StudentGroupSummary[]; interventions: StudentInterventionSummary[]
+}
+
+export type CourseGroupMember = { id: string; display_name: string; active: boolean }
+export type CourseGroup = {
+  id: string; assessment_id: string; assessment_title: string; skill_id: string; skill_name: string
+  label: string; status: Approval; evidence_count: number; interventions_count: number; members: CourseGroupMember[]
+}
+
+export type ChartSeries = { name: string; values: number[] }
+export type AssistantChart = {
+  type: 'bar' | 'grouped_bar' | 'line'; title: string; subtitle?: string | null; unit: string
+  labels: string[]; series: ChartSeries[]
+}
+export type AssistantHistoryItem = { role: 'user' | 'assistant'; text: string }
+export type AssistantChatRequest = {
+  class_id: string; student_id?: string | null; message: string; history: AssistantHistoryItem[]; input_mode: 'text' | 'voice'
+}
+export type AssistantChatResponse = {
+  answer: string; chart: AssistantChart | null; provider_used: string; input_mode: 'text' | 'voice'
+}

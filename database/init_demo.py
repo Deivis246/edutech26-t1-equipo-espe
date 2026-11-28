@@ -133,6 +133,9 @@ def main():
             session.connection().exec_driver_sql(
                 f"ALTER TABLE students ADD COLUMN IF NOT EXISTS {column} VARCHAR(60) NOT NULL DEFAULT ''"
             )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE students ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE"
+        )
         demo_names = {f"est-{index:02d}": names for index, names in enumerate(DEMO_STUDENTS, 1)}
         for student in session.scalars(select(Student)).all():
             if student.id in demo_names and student.display_name.startswith("Estudiante "):

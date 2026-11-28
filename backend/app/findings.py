@@ -40,6 +40,36 @@ def general_math_fallback(question, text):
     )
 
 
+def _local_rule_proposals(observations, targets, catalog):
+    proposals = []
+    for question, text, result in observations:
+        allowed = catalog[question.skill]
+        target = targets.get(question.skill)
+        if target and question.skill != "general":
+            steps = lines(text)
+            proposals.append(FindingProposal(
+                question_id=question.id, concept_id=question.skill, step=steps[-1],
+                observed_issue=(f"{'El resultado no coincide con la respuesta esperada.' if result.error_category == 'resultado_no_equivalente' else 'El procedimiento no demuestra todos los pasos de la rúbrica.'} "
+                                f"Revisa la estrategia aplicada en esta habilidad ({target.name})."),
+                confidence=0.65, finding_type="expected_skill_gap",
+            ))
+        elif question.skill == "general":
+            fallback = general_math_fallback(question, text)
+            if fallback:
+                proposals.append(fallback)
+        for step in lines(text):
+            match = FRACTION_SUM.fullmatch(step.replace(" ", ""))
+            if not match or "fracciones_equivalentes" not in allowed:
+                continue
+            a, b, c, d, numerator, denominator = map(int, match.groups())
+            if b and d and numerator == a + c and denominator == b + d:
+                proposals.append(FindingProposal(question_id=question.id, concept_id="fracciones_equivalentes",
+                                                 step=step, observed_issue="El paso suma los denominadores.",
+                                                 confidence=0.8,
+                                                 finding_type="additional_prerequisite_gap"))
+    return proposals
+
+
 def extra_candidates(settings, session, observations):
     observations = [(q, text, result) for q, text, result in observations
                     if not result.review_required and result.error_category and lines(text)]
@@ -67,35 +97,14 @@ def extra_candidates(settings, session, observations):
                 if concept.id != "general":
                     catalog[question.skill].setdefault(concept.id, ("catalog_candidate", concept))
 
-    payload = []
     proposals = []
-    for question, text, result in observations:
-        allowed = catalog[question.skill]
-        target = targets.get(question.skill)
-        if settings.demo_mock_ai and not settings.gemini_api_key:
-            if target and question.skill != "general":
-                steps = lines(text)
-                proposals.append(FindingProposal(
-                    question_id=question.id, concept_id=question.skill, step=steps[-1],
-                    observed_issue=(f"{'El resultado no coincide con la respuesta esperada.' if result.error_category == 'resultado_no_equivalente' else 'El procedimiento no demuestra todos los pasos de la rúbrica.'} "
-                                    f"Revisa la estrategia aplicada en esta habilidad ({target.name})."),
-                    confidence=0.65, finding_type="expected_skill_gap",
-                ))
-            elif question.skill == "general":
-                fallback = general_math_fallback(question, text)
-                if fallback:
-                    proposals.append(fallback)
-            for step in lines(text):
-                match = FRACTION_SUM.fullmatch(step.replace(" ", ""))
-                if not match or "fracciones_equivalentes" not in allowed:
-                    continue
-                a, b, c, d, numerator, denominator = map(int, match.groups())
-                if b and d and numerator == a + c and denominator == b + d:
-                    proposals.append(FindingProposal(question_id=question.id, concept_id="fracciones_equivalentes",
-                                                     step=step, observed_issue="El paso suma los denominadores.",
-                                                     confidence=0.8,
-                                                     finding_type="additional_prerequisite_gap"))
-        else:
+    use_local_only = settings.demo_mock_ai and (settings.app_env == "test" or not settings.has_text_ai)
+    if use_local_only:
+        proposals = _local_rule_proposals(observations, targets, catalog)
+    else:
+        payload = []
+        for question, text, result in observations:
+            allowed = catalog[question.skill]
             payload.append({
                 "question_id": str(question.id), "question": question.statement,
                 "expected_answer": question.expected_answer, "target_skill": question.skill,
@@ -111,13 +120,12 @@ def extra_candidates(settings, session, observations):
                     for relation, concept in allowed.values()
                 ],
             })
-    if payload:
-        try:
-            result = (provider.hypothesize_with_gemini(settings, payload) if settings.gemini_api_key
-                      else provider.hypothesize(settings, payload))
-            proposals = result.findings
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("No se pudieron generar las hipótesis adicionales (%s)", type(exc).__name__)
+        if payload:
+            try:
+                proposals = provider.hypothesize(settings, payload).findings
+            except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+                logger.warning("Cola de IA no disponible; usando reglas locales (%s)", type(exc).__name__)
+                proposals = _local_rule_proposals(observations, targets, catalog)
 
     validated = defaultdict(dict)
     evidence = {q.id: (q.skill, lines(text)) for q, text, _ in observations}

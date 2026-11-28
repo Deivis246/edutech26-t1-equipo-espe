@@ -72,8 +72,17 @@ export function Dashboard() {
     </section>
     <div className="metrics-grid">
       {metrics.map(metric => <section className="surface metric" key={metric.name}>
-        <span className={`metric-icon tone-${metric.color}`}><Icon name={metric.icon} /></span>
-        <div><div className="metric-amount">{metric.amount ?? '—'}</div><div className="metric-name">{metric.name}</div><small>{metric.detail}</small></div>
+        <div className="metric-top">
+          <span className={`metric-icon tone-${metric.color}`}><Icon name={metric.icon} /></span>
+          <div className="metric-meta">
+            <div className="metric-name">{metric.name}</div>
+            <div className="metric-amount">{metric.amount ?? '—'}</div>
+          </div>
+        </div>
+        <div className="metric-footer">
+          <Icon name="clock-countdown" />
+          <small>{metric.detail}</small>
+        </div>
       </section>)}
     </div>
     <div className="dashboard-columns">
@@ -141,13 +150,14 @@ function CourseCard({ course }: { course: Course }) {
     <ErrorBox error={students.error ?? save.error} />
     {students.data?.length ? <ul className="compact-list">{students.data.map(student => <li key={student.id}>
       <span><Icon name="user-circle" /> {student.display_name}</span>
+      {student.active === false && <Badge status="inactive" />}
     </li>)}</ul> : students.isSuccess && <Empty title="Sin estudiantes" />}
     <div className="card-footer stack">
       {addingStudent && <form className="form-grid" onSubmit={addStudent}>
         <Field label="Primer nombre"><input name="nombre1" required maxLength={60} autoFocus /></Field>
-        <Field label="Segundo nombre"><input name="nombre2" required maxLength={60} /></Field>
+        <Field label="Segundo nombre (opcional)"><input name="nombre2" maxLength={60} /></Field>
         <Field label="Primer apellido"><input name="apellido1" required maxLength={60} /></Field>
-        <Field label="Segundo apellido"><input name="apellido2" required maxLength={60} /></Field>
+        <Field label="Segundo apellido (opcional)"><input name="apellido2" maxLength={60} /></Field>
         <button className="button button-primary" disabled={save.isPending}><Icon name="plus" />Agregar</button>
         <button type="button" className="button button-plain" onClick={() => { setAddingStudent(false); save.reset() }}>Cancelar</button>
       </form>}

@@ -11,11 +11,11 @@ from sqlalchemy.orm import Session
 from . import local_ocr, provider
 from .config import Settings, get_settings
 from .database import get_db
-from .models import Analysis, Assessment, Concept, ConceptRelation, Course, Finding, Question, Student
+from .models import Analysis, Assessment, Concept, ConceptRelation, Course, Finding, GroupMember, Intervention, Question, Student, Submission
 from .schemas import (
     AssessmentInput, AssessmentSummary, AssessmentView, BaselineInput, ClassificationDraft, ClassificationInput,
     ClassificationSuggestion, ConceptFields, ConceptView, CourseInput, CourseView, QuestionInput, QuestionView,
-    RelationInput, StudentInput, StudentView,
+    RelationInput, StudentInput, StudentStatusInput, StudentView,
 )
 from .storage import validate_upload
 
@@ -55,21 +55,66 @@ def create_class(payload: CourseInput, db: DB):
     return course
 
 
+def _compose_display_name(values: dict[str, str]) -> str:
+    return " ".join(
+        values[key] for key in ("nombre1", "nombre2", "apellido1", "apellido2") if values.get(key)
+    )
+
+
 @router.get("/classes/{class_id}/students", response_model=list[StudentView])
-def class_students(class_id: str, db: DB):
+def class_students(class_id: str, db: DB, include_inactive: bool = True):
     get_or_404(db, Course, class_id)
-    return db.scalars(select(Student).where(Student.class_id == class_id).order_by(Student.id)).all()
+    query = select(Student).where(Student.class_id == class_id)
+    if not include_inactive:
+        query = query.where(Student.active.is_(True))
+    return db.scalars(query.order_by(Student.apellido1, Student.nombre1, Student.id)).all()
 
 
 @router.post("/classes/{class_id}/students", response_model=StudentView, status_code=201)
 def create_student(class_id: str, payload: StudentInput, db: DB):
     get_or_404(db, Course, class_id)
     values = payload.model_dump()
-    display_name = " ".join(values[key] for key in ("nombre1", "nombre2", "apellido1", "apellido2"))
+    display_name = _compose_display_name(values)
     student = Student(id=f"est-{uuid4().hex[:12]}", class_id=class_id, display_name=display_name, **values)
     db.add(student)
     db.commit()
     return student
+
+
+@router.put("/students/{student_id}", response_model=StudentView)
+def update_student(student_id: str, payload: StudentInput, db: DB):
+    student = get_or_404(db, Student, student_id, lock=True)
+    values = payload.model_dump()
+    for key, value in values.items():
+        setattr(student, key, value)
+    student.display_name = _compose_display_name(values)
+    db.commit()
+    return student
+
+
+@router.patch("/students/{student_id}/status", response_model=StudentView)
+def toggle_student_status(student_id: str, payload: StudentStatusInput, db: DB):
+    student = get_or_404(db, Student, student_id, lock=True)
+    student.active = payload.active
+    db.commit()
+    return student
+
+
+@router.delete("/students/{student_id}", status_code=204)
+def delete_student(student_id: str, db: DB):
+    student = get_or_404(db, Student, student_id, lock=True)
+    has_submission = db.scalar(select(Submission.id).where(Submission.student_id == student_id).limit(1))
+    has_group = db.scalar(select(GroupMember.group_id).where(GroupMember.student_id == student_id).limit(1))
+    has_intervention = any(
+        student_id in (item.participant_ids or []) for item in db.scalars(select(Intervention))
+    )
+    if has_submission or has_group or has_intervention:
+        raise HTTPException(
+            409,
+            "Este estudiante tiene entregas o historial registrado. Desactívalo en lugar de eliminarlo para conservar las evidencias.",
+        )
+    db.delete(student)
+    db.commit()
 
 
 @router.get("/skills", response_model=list[ConceptView])

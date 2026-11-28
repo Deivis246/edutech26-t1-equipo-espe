@@ -20,11 +20,29 @@ class Settings(BaseSettings):
     n8n_webhook_token: SecretStr | None = None
     ai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    gemini_fallback_models: str = "gemini-2.5-flash,gemini-2.5-flash-lite"
+    xai_api_key: SecretStr | None = None
+    xai_text_model: str = "grok-3-mini"
+    groq_api_key: SecretStr | None = None
+    groq_text_model: str = "llama-3.3-70b-versatile"
+    openrouter_api_key: SecretStr | None = None
+    openrouter_text_model: str = "openai/gpt-4o-mini"
+    ai_text_chain: str = "gemini,xai,groq,openrouter,openai"
     ai_vision_model: str = "gpt-4o-mini"
     ai_text_model: str = "gpt-4o-mini"
     gemini_text_model: str = "gemini-3.6-flash"
     ocr_confidence_threshold: float = Field(default=0.75, ge=0, le=1)
     demo_mock_ai: bool = True
+
+    @property
+    def has_text_ai(self) -> bool:
+        return bool(
+            self.gemini_api_key
+            or self.xai_api_key
+            or self.groq_api_key
+            or self.openrouter_api_key
+            or self.ai_api_key
+        )
 
     @model_validator(mode="after")
     def check_connections(self):
