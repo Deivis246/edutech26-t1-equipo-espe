@@ -132,12 +132,12 @@ python -m pip install --upgrade pip
 python -m pip install -r backend/requirements.txt
 ```
 
-Si PowerShell bloquea la activación, puedes dejarla sin activar y ejecutar Python con su ruta completa: `\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt` y `\.venv\Scripts\python.exe -m database.init_demo --seed`. Para salir del entorno activado usa `deactivate`.
+Si PowerShell bloquea la activación, puedes dejarla sin activar y ejecutar Python con su ruta completa: `.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt` y `.\.venv\Scripts\python.exe -m database.init_demo --seed`. Para salir del entorno activado usa `deactivate`.
 
 Después copia `.env.example` como `.env`, configura `DATABASE_URL` y continúa con los pasos de arranque manual. No compartas el `.env`; cada persona configura sus propias claves y conexión.
 
 ```powershell
-py -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
