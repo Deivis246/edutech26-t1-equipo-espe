@@ -117,77 +117,147 @@ Ver [arquitectura](docs/ARCHITECTURE.md) y [contratos de la API](docs/API_CONTRA
 * **Asignatura:** Matemáticas de secundaria (operaciones inversas, suma de fracciones, propiedad distributiva, traducción verbal-algebraica).
 * **Escala verificable:** 1 clase ficticia de **5 estudiantes**, **1 evaluación inicial de 4 ejercicios** (plantilla numerada con fotos claras) y **1 reevaluación enlazada**.
 
-## Arranque rápido para el equipo
+## Cómo ejecutar el proyecto en local (paso a paso)
 
-Con Docker Desktop abierto (o Docker Engine con Compose), ejecuta desde la raíz del repositorio.
+Esta guía permite levantar **FALLARAÍZ** completo en una computadora local (PostgreSQL + FastAPI + React/Vite) de principio a fin.
+
+### Requisitos previos
+
+* **Opción 1 (Recomendada):** **Docker Desktop** (o Docker Engine con Docker Compose). No requiere instalar Python, Node ni PostgreSQL aparte.
+* **Opción 2 (Manual sin Docker):** **Python 3.12**, **Node.js 24** y **PostgreSQL 17** (o compatible) en ejecución.
+
+---
+
+### Opción 1 (Recomendada): Arranque completo con Docker Compose
+
+1. **Clona el repositorio y entra a la raíz del proyecto:**
+
+```bash
+git clone https://github.com/Deivis246/edutech26-t1-equipo-espe.git
+cd edutech26-t1-equipo-espe
+```
+
+2. **(Opcional) Crea tu archivo `.env`:**
+
+```powershell
+# Windows (PowerShell)
+Copy-Item .env.example .env
+```
+
+```bash
+# macOS / Linux
+cp .env.example .env
+```
+
+> Sin editar nada del `.env`, la aplicación ya funciona de extremo a extremo en **modo demo** (OCR local con `RapidOCR` + `PyPDFium2` + calificación simbólica con `SymPy` + reglas heurísticas). Si deseas activar diagnóstico generativo y asistente RAG con IA externa, añade al `.env` tu clave en `GEMINI_API_KEY` (y opcionalmente `XAI_API_KEY`, `GROQ_API_KEY` u `OPENROUTER_API_KEY`). Deja `DEMO_API_TOKEN=` vacío para entrar directo en local sin pedir token.
+
+3. **Construye y levanta los servicios (`db`, `backend`, `frontend`):**
 
 ```bash
 docker compose up --build
 ```
 
-Abre el [panel docente local](http://127.0.0.1:5173) cuando los servicios estén listos. Compose instala las dependencias dentro de los contenedores, inicia PostgreSQL y FastAPI, y carga el curso ficticio y sus evaluaciones. Puedes entrar sin token docente. FastAPI analiza automáticamente cada entrega JPG, PNG o PDF. El modo demo usa OCR local. Si habilitas el proveedor de visión, FastAPI usa OCR local cuando el proveedor falla o deja respuestas vacías.
+Al iniciar, Docker Compose:
+- Levanta PostgreSQL en segundo plano y espera su `healthcheck`.
+- Crea automáticamente todas las tablas y carga los datos iniciales ficticios (`python -m database.init_demo --seed`) antes de arrancar FastAPI en el puerto `8000`.
+- Levanta el panel docente Vite/React en el puerto `5173` con proxy automático hacia `/api` y `/health`.
 
-En **Cursos** puedes crear más cursos y agregar estudiantes a cada uno. Para crear una evaluación, selecciónala desde el curso correspondiente; así queda vinculada a su lista de estudiantes.
+4. **Comprueba que todo esté funcionando:**
+- **API lista:** abre [`http://127.0.0.1:8000/health/ready`](http://127.0.0.1:8000/health/ready) (debe devolver `"status": "ok"`) o la documentación interactiva en [`http://127.0.0.1:8000/docs`](http://127.0.0.1:8000/docs).
+- **Panel docente:** abre [`http://127.0.0.1:5173`](http://127.0.0.1:5173). El indicador superior derecho mostrará **`API conectada`**.
 
-Si ya tenías Vite o FastAPI corriendo manualmente, deténlos con `Ctrl+C` antes de usar Compose para liberar los puertos `5173` y `8000`. Puedes usar `docker compose logs backend` para revisar el inicio. `docker compose down` detiene el entorno y conserva los datos en los volúmenes locales.
+5. **Cómo probar el flujo completo en vivo dentro del panel:**
+   1. **Resumen de aula (`/`):** recorre los cursos con las flechas laterales de la tarjeta principal y observa cómo cambian métricas, evaluaciones recientes y cola de revisión.
+   2. **Evaluaciones → Entregas:** abre una evaluación publicada, sube una o varias pruebas en foto (`PNG`/`JPG`) o `PDF` (puedes usar las hojas de ejemplo de [`docs/test_demo/`](docs/test_demo/)) mediante **Subir uno por uno** o **Subir todos los archivos** (`apellido_nombre.jpg`), y pulsa **Mandar a calificar**.
+   3. **Revisión de entrega:** haz clic en **Ver entrega** para comprobar la transcripción, la evidencia de calificación con `SymPy` y, si algún ejercicio quedó en `Por revisar` (`needs_review`), confirma o corrige el paso junto al archivo original.
+   4. **Hallazgos → Refuerzo:** revisa y valida los hallazgos detectados, aprueba un grupo de refuerzo y genera/aprueba actividades guiadas antes de registrar la intervención.
+   5. **Comparativa:** consulta la evolución entre la evaluación inicial y la reevaluación por curso, estudiante o grupo.
+   6. **Asistente docente (botón flotante inferior derecho):** pregunta en lenguaje natural sobre desempeño del curso, brechas o grupos de refuerzo (incluye respuesta con gráficas y síntesis de voz).
 
-## Arranque manual sin Docker
+Comandos útiles para Docker Compose:
 
-Usa Python 3.12, Node.js 24 y un servidor PostgreSQL activo. Crea una base vacía llamada `fallaraiz` en PostgreSQL, por ejemplo desde pgAdmin o con `createdb -h 127.0.0.1 -U postgres fallaraiz` si el usuario `postgres` administra tu instalación. Los comandos siguientes se ejecutan desde la raíz en PowerShell.
+```bash
+docker compose logs -f backend   # Ver logs del servidor FastAPI en tiempo real
+docker compose down              # Detener contenedores conservando la base y archivos locales
+docker compose down -v           # Detener y reiniciar la base de datos y subidas desde cero
+```
 
-### Entorno virtual de Python (`.venv`)
+---
 
-La carpeta `.venv` contiene Python y las dependencias instaladas para este proyecto. Está excluida de Git porque es local de cada equipo: **cada integrante que use el arranque manual debe crearla después de clonar el repositorio**. No se descarga con `git pull`, no se copia de otra computadora y no se sube a Git. Si usas Docker Compose, no necesitas crearla: Docker instala las dependencias dentro del contenedor.
+### Opción 2: Arranque manual sin Docker
 
-En PowerShell, desde la raíz del repositorio:
+1. **Crea la base de datos vacía `fallaraiz` en PostgreSQL** (desde pgAdmin o terminal):
+
+```bash
+createdb -h 127.0.0.1 -U postgres fallaraiz
+```
+
+2. **Crea el entorno virtual `.venv` e instala las dependencias de Python** desde la raíz:
 
 ```powershell
+# Windows (PowerShell)
 py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+```
+
+```bash
+# macOS / Linux
+python3.12 -m venv .venv
+source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r backend/requirements.txt
 ```
 
-Si PowerShell bloquea la activación, puedes dejarla sin activar y ejecutar Python con su ruta completa: `.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt` y `.\.venv\Scripts\python.exe -m database.init_demo --seed`. Para salir del entorno activado usa `deactivate`.
-
-Después copia `.env.example` como `.env`, configura `DATABASE_URL` y continúa con los pasos de arranque manual. No compartas el `.env`; cada persona configura sus propias claves y conexión.
+3. **Configura `.env` en la raíz:**
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+Copy-Item .env.example .env   # En Linux/macOS: cp .env.example .env
 ```
 
-Completa `DATABASE_URL` en el `.env` de la raíz con tu conexión, por ejemplo `postgresql://postgres:TU_CLAVE@127.0.0.1:5432/fallaraiz`. Deja `DEMO_API_TOKEN` y `N8N_WEBHOOK_URL` vacíos y `DEMO_MOCK_AI=true` para usar la demo local. Para diagnóstico generativo sin cargo, crea una clave de Gemini Developer API en un proyecto Free Tier de Google AI Studio **sin asociar facturación** y ponla en `GEMINI_API_KEY`; deja `DEMO_MOCK_AI=true` para mantener el OCR local. En la cuota gratuita Google puede usar el contenido enviado para mejorar sus productos; no envíes datos reales de estudiantes sin autorización. La API puede limitar solicitudes gratuitas.
+Edita `.env` y coloca tu cadena de PostgreSQL en `DATABASE_URL` (por ejemplo `postgresql://postgres:TU_CLAVE@127.0.0.1:5432/fallaraiz`). Deja `DEMO_API_TOKEN=` y `N8N_WEBHOOK_URL=` vacíos para uso local sin autenticación adicional ni n8n externo.
+
+4. **Inicializa las tablas con la semilla ficticia y arranca FastAPI (Terminal 1):**
 
 ```powershell
 .\.venv\Scripts\python.exe -m database.init_demo --seed
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Abre `http://127.0.0.1:8000/docs` para consultar y ejecutar las rutas. El script de semilla muestra los IDs de las evaluaciones. [Ejemplos de la demo](data/README.md) · [Pruebas del backend](docs/TEST_PLAN.md)
+*(En macOS/Linux usa `python -m database.init_demo --seed` y `python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000` dentro del `.venv` activo).*
 
-## Abrir el panel docente local
+5. **Instala y arranca el panel frontend (Terminal 2, desde la raíz):**
 
-Con FastAPI activo en el puerto `8000`, ejecuta estos comandos desde otra terminal en la raíz del repositorio.
-
-```powershell
+```bash
 cd frontend
 npm ci
 npm run dev
 ```
 
-Abre `http://127.0.0.1:5173`. El panel consume la API real y usa los datos ficticios de PostgreSQL en modo demo. Abre una evaluación semilla, selecciona un estudiante en **Entregas** y pulsa **Usar respuestas de ejemplo** para recorrer el flujo. Si configuraste `DEMO_API_TOKEN`, introdúcelo desde el indicador de conexión del panel.
+Abre [`http://127.0.0.1:5173`](http://127.0.0.1:5173) y recorre los mismos pasos indicados en el punto 5 de la Opción 1. [Ejemplos de la demo](data/README.md) · [Plan de pruebas](docs/TEST_PLAN.md).
 
-Ejecuta `npm run build` dentro de `frontend/` para comprobar los tipos y generar la compilación. En desarrollo, Vite reenvía `/api` y `/health` a FastAPI. Para servir la compilación, configura esas rutas en el proxy de tu servidor o establece `VITE_API_BASE_URL` con la URL completa de la API antes de compilar. Configura también el retorno a `index.html` para las rutas del panel.
+---
 
-### Diagnóstico de conexión
+### Verificación técnica rápida (pruebas y compilación)
 
-| Qué ves | Qué revisar |
+Con Docker Compose levantado:
+
+```bash
+# Pruebas de fallback multi-IA, estudiantes/RAG, motor matemático (SymPy + HME100K) y OCR local
+docker compose exec -T -e TEST_DATABASE_URL=postgresql://fallaraiz:fallaraiz_demo@db:5432/fallaraiz backend python -m unittest backend.tests.test_features backend.tests.test_mvp.MathTests backend.tests.test_mvp.OCRTests -v
+
+# Verificación de tipos TypeScript y compilación de producción del frontend
+docker compose exec -T frontend npm run build
+```
+
+### Diagnóstico de problemas comunes
+
+| Qué ocurre | Causa probable y solución |
 | --- | --- |
-| `http://127.0.0.1:8000/health` no abre | Inicia FastAPI o, con Compose, ejecuta `docker compose logs backend`. |
-| `/health` abre y `/health/ready` devuelve `503` | Lee el mensaje. Puede faltar `DATABASE_URL`, el servidor PostgreSQL o la inicialización con `python -m database.init_demo --seed`. |
-| La API devuelve `401` | Revisa el token docente solo si configuraste `DEMO_API_TOKEN`. |
+| Error al levantar el puerto `5173` o `8000` | Ya existe otra instancia de Vite o FastAPI corriendo. Detén esos procesos (`Ctrl+C`) antes de ejecutar `docker compose up --build`. |
+| `http://127.0.0.1:8000/health` no responde | Verifica que el backend esté activo (`docker compose ps` y `docker compose logs backend`). |
+| `/health` abre pero `/health/ready` devuelve `503` | Revisa `DATABASE_URL` en `.env`, confirma que PostgreSQL esté encendido o ejecuta `python -m database.init_demo --seed`. |
+| El panel muestra `Acceso requerido` (`401`) | Configuraste `DEMO_API_TOKEN` en `.env`. Déjalo vacío en local o introduce el mismo token haciendo clic en el botón **Acceso a la API** / indicador superior derecho. |
 
 ## Workflows n8n
 
