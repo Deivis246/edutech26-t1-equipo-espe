@@ -125,6 +125,7 @@ Esta guía permite levantar **FALLARAÍZ** completo en una computadora local (Po
 
 * **Opción 1 (Recomendada):** **Docker Desktop** (o Docker Engine con Docker Compose). No requiere instalar Python, Node ni PostgreSQL aparte.
 * **Opción 2 (Manual sin Docker):** **Python 3.12**, **Node.js 24** y **PostgreSQL 17** (o compatible) en ejecución.
+* **Navegador recomendado:** **Google Chrome** o **Microsoft Edge** para aprovechar todas las funciones del asistente docente, especialmente el dictado por micrófono (`Web Speech API`), ya que navegadores como Brave bloquean este servicio por defecto.
 
 ---
 
@@ -258,6 +259,7 @@ docker compose exec -T frontend npm run build
 | `http://127.0.0.1:8000/health` no responde | Verifica que el backend esté activo (`docker compose ps` y `docker compose logs backend`). |
 | `/health` abre pero `/health/ready` devuelve `503` | Revisa `DATABASE_URL` en `.env`, confirma que PostgreSQL esté encendido o ejecuta `python -m database.init_demo --seed`. |
 | El panel muestra `Acceso requerido` (`401`) | Configuraste `DEMO_API_TOKEN` en `.env`. Déjalo vacío en local o introduce el mismo token haciendo clic en el botón **Acceso a la API** / indicador superior derecho. |
+| El dictado por micrófono del asistente da error (p. ej. en Brave) | Navegadores centrados en privacidad como Brave bloquean `Web Speech API` por defecto. Abre `http://127.0.0.1:5173` en **Google Chrome** o **Microsoft Edge** (o escribe la consulta por teclado). |
 
 ## Workflows n8n
 
