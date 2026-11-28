@@ -6,6 +6,7 @@ import { Badge, ButtonLink, ConfirmDialog, Empty, ErrorBox, Field, Icon, Loading
 import type { Concept, Student } from '../types'
 
 type StudentsTab = 'roster' | 'groups'
+type DetailTab = 'skills' | 'submissions' | 'findings' | 'groups'
 
 function StudentForm({
   title,
@@ -77,6 +78,7 @@ function StudentDetailPanel({
   statusPending: boolean
 }) {
   const overview = useStudentOverview(student.id)
+  const [detailTab, setDetailTab] = useState<DetailTab>('skills')
 
   return (
     <section className="surface padded stack">
@@ -147,145 +149,186 @@ function StudentDetailPanel({
             </div>
           </div>
 
-          <div className="stack">
-            <h3>Desempeño por habilidad</h3>
-            {!overview.data.skills.length ? (
-              <p className="muted">Aún no hay respuestas calificadas para calcular dominio por habilidad.</p>
-            ) : (
-              <div className="progress-rows">
-                {overview.data.skills.map(skill => (
-                  <div className="progress-row" key={skill.skill_id}>
-                    <div className="row-between">
-                      <strong>{skill.skill_name}</strong>
-                      <div className="actions">
-                        <span className="points">{number.format(skill.average_pct)} %</span>
-                        {skill.delta_pp !== null && (
-                          <span className={`delta ${skill.delta_pp < 0 ? 'negative' : ''}`}>
-                            {skill.delta_pp >= 0 ? `+${number.format(skill.delta_pp)}` : number.format(skill.delta_pp)} pp
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="bar-line">
-                      <span>{skill.attempts} resp.</span>
-                      <div className="bar-track">
-                        <span style={{ width: `${Math.max(0, Math.min(100, skill.average_pct))}%` }} />
-                      </div>
-                      <strong>{number.format(skill.average_pct)} %</strong>
-                    </div>
-                    {skill.baseline_pct !== null && skill.followup_pct !== null && (
-                      <small className="muted">
-                        Inicial: {number.format(skill.baseline_pct)} % → Reevaluación: {number.format(skill.followup_pct)} %
-                      </small>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+          <div className="segmented" role="tablist" aria-label="Detalle del estudiante">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'skills'}
+              aria-pressed={detailTab === 'skills'}
+              onClick={() => setDetailTab('skills')}
+            >
+              Habilidades ({overview.data.skills.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'submissions'}
+              aria-pressed={detailTab === 'submissions'}
+              onClick={() => setDetailTab('submissions')}
+            >
+              Entregas ({overview.data.submissions.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'findings'}
+              aria-pressed={detailTab === 'findings'}
+              onClick={() => setDetailTab('findings')}
+            >
+              Hallazgos ({overview.data.findings.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={detailTab === 'groups'}
+              aria-pressed={detailTab === 'groups'}
+              onClick={() => setDetailTab('groups')}
+            >
+              Grupos y refuerzos ({overview.data.groups.length + overview.data.interventions.length})
+            </button>
           </div>
 
-          <div className="stack">
-            <h3>Entregas del estudiante</h3>
-            {!overview.data.submissions.length ? (
-              <p className="muted">Sin entregas registradas hasta ahora.</p>
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Evaluación</th>
-                      <th>Fecha</th>
-                      <th>Puntaje</th>
-                      <th>Estado</th>
-                      <th><span className="sr-only">Abrir</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {overview.data.submissions.map(sub => (
-                      <tr key={sub.submission_id}>
-                        <td>
-                          <Link className="table-name" to={examPath(sub.assessment_id, `entregas/${sub.submission_id}`)}>
-                            <strong>{sub.assessment_title}</strong>
-                          </Link>
-                        </td>
-                        <td>{dateLabel(sub.submitted_at)}</td>
-                        <td>
-                          {sub.total_score !== null
-                            ? `${number.format(sub.total_score)} / ${number.format(sub.max_score)} (${number.format(sub.pct ?? 0)} %)`
-                            : 'Pendiente'}
-                        </td>
-                        <td><Badge status={sub.processing_status} /></td>
-                        <td>
-                          <ButtonLink to={examPath(sub.assessment_id, `entregas/${sub.submission_id}`)} variant="plain">
-                            Revisar
-                          </ButtonLink>
-                        </td>
+          <div className="student-detail-scroll stack">
+            {detailTab === 'skills' && (
+              !overview.data.skills.length ? (
+                <p className="muted">Aún no hay respuestas calificadas para calcular dominio por habilidad.</p>
+              ) : (
+                <div className="progress-rows">
+                  {overview.data.skills.map(skill => (
+                    <div className="progress-row" key={skill.skill_id}>
+                      <div className="row-between">
+                        <strong>{skill.skill_name}</strong>
+                        <div className="actions">
+                          <span className="points">{number.format(skill.average_pct)} %</span>
+                          {skill.delta_pp !== null && (
+                            <span className={`delta ${skill.delta_pp < 0 ? 'negative' : ''}`}>
+                              {skill.delta_pp >= 0 ? `+${number.format(skill.delta_pp)}` : number.format(skill.delta_pp)} pp
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="bar-line">
+                        <span>{skill.attempts} resp.</span>
+                        <div className="bar-track">
+                          <span style={{ width: `${Math.max(0, Math.min(100, skill.average_pct))}%` }} />
+                        </div>
+                        <strong>{number.format(skill.average_pct)} %</strong>
+                      </div>
+                      {skill.baseline_pct !== null && skill.followup_pct !== null && (
+                        <small className="muted">
+                          Inicial: {number.format(skill.baseline_pct)} % → Reevaluación: {number.format(skill.followup_pct)} %
+                        </small>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+
+            {detailTab === 'submissions' && (
+              !overview.data.submissions.length ? (
+                <p className="muted">Sin entregas registradas hasta ahora.</p>
+              ) : (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Evaluación</th>
+                        <th>Fecha</th>
+                        <th>Puntaje</th>
+                        <th>Estado</th>
+                        <th><span className="sr-only">Abrir</span></th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {overview.data.submissions.map(sub => (
+                        <tr key={sub.submission_id}>
+                          <td>
+                            <Link className="table-name" to={examPath(sub.assessment_id, `entregas/${sub.submission_id}`)}>
+                              <strong>{sub.assessment_title}</strong>
+                            </Link>
+                          </td>
+                          <td>{dateLabel(sub.submitted_at)}</td>
+                          <td>
+                            {sub.total_score !== null
+                              ? `${number.format(sub.total_score)} / ${number.format(sub.max_score)} (${number.format(sub.pct ?? 0)} %)`
+                              : 'Pendiente'}
+                          </td>
+                          <td><Badge status={sub.processing_status} /></td>
+                          <td>
+                            <ButtonLink to={examPath(sub.assessment_id, `entregas/${sub.submission_id}`)} variant="plain">
+                              Revisar
+                            </ButtonLink>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            )}
+
+            {detailTab === 'findings' && (
+              !overview.data.findings.length ? (
+                <p className="muted">Sin hallazgos registrados para este estudiante.</p>
+              ) : (
+                <div className="cards-grid">
+                  {overview.data.findings.map(finding => (
+                    <article className="question-card stack" key={finding.id}>
+                      <div className="row-between">
+                        <div>
+                          <small className="muted">{finding.assessment_title}</small>
+                          <h4>{finding.concept_name}</h4>
+                        </div>
+                        <Badge status={finding.status} />
+                      </div>
+                      <p>{finding.observed_issue}</p>
+                      <blockquote className="evidence-text">{finding.step}</blockquote>
+                    </article>
+                  ))}
+                </div>
+              )
+            )}
+
+            {detailTab === 'groups' && (
+              (!overview.data.groups.length && !overview.data.interventions.length) ? (
+                <p className="muted">Todavía no pertenece a grupos por deficiencia ni tiene refuerzos aplicados.</p>
+              ) : (
+                <div className="stack">
+                  {overview.data.groups.length > 0 && (
+                    <ul className="compact-list in-card">
+                      {overview.data.groups.map(group => (
+                        <li key={group.group_id}>
+                          <span>
+                            <strong>{group.label}</strong>
+                            <small>{group.assessment_title}</small>
+                          </span>
+                          <div className="actions">
+                            <Badge status={group.status} />
+                            <ButtonLink to={examPath(group.assessment_id, 'refuerzo')} variant="plain">
+                              Ir a refuerzo
+                            </ButtonLink>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {overview.data.interventions.length > 0 && (
+                    <ul className="compact-list in-card">
+                      {overview.data.interventions.map(item => (
+                        <li key={item.id}>
+                          <span>
+                            <strong>{item.title}</strong>
+                            <small>{dateLabel(item.date_applied)} · {item.notes}</small>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )
             )}
           </div>
-
-          {overview.data.findings.length > 0 && (
-            <div className="stack">
-              <h3>Hallazgos detectados</h3>
-              <div className="cards-grid">
-                {overview.data.findings.map(finding => (
-                  <article className="question-card stack" key={finding.id}>
-                    <div className="row-between">
-                      <div>
-                        <small className="muted">{finding.assessment_title}</small>
-                        <h4>{finding.concept_name}</h4>
-                      </div>
-                      <Badge status={finding.status} />
-                    </div>
-                    <p>{finding.observed_issue}</p>
-                    <blockquote className="evidence-text">{finding.step}</blockquote>
-                  </article>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {overview.data.groups.length > 0 && (
-            <div className="stack">
-              <h3>Grupos por deficiencia asignados</h3>
-              <ul className="compact-list in-card">
-                {overview.data.groups.map(group => (
-                  <li key={group.group_id}>
-                    <span>
-                      <strong>{group.label}</strong>
-                      <small>{group.assessment_title}</small>
-                    </span>
-                    <div className="actions">
-                      <Badge status={group.status} />
-                      <ButtonLink to={examPath(group.assessment_id, 'refuerzo')} variant="plain">
-                        Ir a refuerzo
-                      </ButtonLink>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {overview.data.interventions.length > 0 && (
-            <div className="stack">
-              <h3>Intervenciones aplicadas</h3>
-              <ul className="compact-list in-card">
-                {overview.data.interventions.map(item => (
-                  <li key={item.id}>
-                    <span>
-                      <strong>{item.title}</strong>
-                      <small>{dateLabel(item.date_applied)} · {item.notes}</small>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
       )}
     </section>
@@ -389,7 +432,7 @@ export function Students() {
     <div className="stack page-stack">
       <PageTitle
         title="Estudiantes y grupos"
-        detail="Gestiona la nómina del curso, consulta el avance individual y revisa los grupos por deficiencia compartida."
+        detail="Nómina del curso, avance individual y grupos por deficiencia."
         action={
           tab === 'roster' && currentCourseId ? (
             <button
@@ -407,37 +450,35 @@ export function Students() {
         }
       />
 
-      <section className="surface padded stack">
-        <div className="filter-bar in-card">
-          <Field label="Curso">
-            <select
-              value={currentCourseId}
-              onChange={event => {
-                setClassId(event.target.value)
-                setSelectedId('')
-                setFormMode('none')
-                setFeedback('')
-              }}
-            >
-              {!courseList.length && <option value="">Sin cursos disponibles</option>}
-              {courseList.map(course => (
-                <option key={course.id} value={course.id}>{course.name}</option>
-              ))}
-            </select>
-          </Field>
+      <section className="surface compact-toolbar">
+        <div className="compact-toolbar-inputs">
+          <select
+            aria-label="Curso"
+            value={currentCourseId}
+            onChange={event => {
+              setClassId(event.target.value)
+              setSelectedId('')
+              setFormMode('none')
+              setFeedback('')
+            }}
+          >
+            {!courseList.length && <option value="">Sin cursos disponibles</option>}
+            {courseList.map(course => (
+              <option key={course.id} value={course.id}>{course.name}</option>
+            ))}
+          </select>
           {tab === 'roster' && (
-            <Field label="Buscar estudiante">
-              <input
-                type="search"
-                value={search}
-                placeholder="Nombre o apellido…"
-                onChange={event => setSearch(event.target.value)}
-              />
-            </Field>
+            <input
+              type="search"
+              aria-label="Buscar estudiante"
+              value={search}
+              placeholder="Buscar estudiante…"
+              onChange={event => setSearch(event.target.value)}
+            />
           )}
         </div>
 
-        <div className="row-between">
+        <div className="actions">
           <div className="segmented" role="tablist" aria-label="Vistas de estudiantes">
             <button
               type="button"
@@ -455,7 +496,7 @@ export function Students() {
               aria-pressed={tab === 'groups'}
               onClick={() => setTab('groups')}
             >
-              <Icon name="users-three" />Grupos por deficiencia ({groups.data?.length ?? 0})
+              <Icon name="users-three" />Grupos ({groups.data?.length ?? 0})
             </button>
           </div>
           {tab === 'roster' && (
@@ -465,7 +506,7 @@ export function Students() {
                 checked={showInactive}
                 onChange={event => setShowInactive(event.target.checked)}
               />
-              Mostrar inactivos
+              Inactivos
             </label>
           )}
         </div>
@@ -557,11 +598,12 @@ export function Students() {
                 title="Nómina del curso"
                 detail={`${filteredStudents.length} estudiante(s)`}
               />
-              <ul className="student-list">
+              <ul className="student-list viewport-panel-scroll">
                 {filteredStudents.map(student => (
                   <li key={student.id}>
                     <button
                       type="button"
+                      title={student.display_name}
                       className={`student-item ${selectedId === student.id ? 'selected' : ''} ${!student.active ? 'inactive' : ''}`}
                       onClick={() => setSelectedId(student.id)}
                     >
@@ -610,7 +652,7 @@ export function Students() {
           />
         </section>
       ) : (
-        <div className="cards-grid">
+        <div className="cards-grid viewport-panel-scroll">
           {groups.data.map(group => (
             <article className="surface padded stack" key={group.id}>
               <div className="row-between">
