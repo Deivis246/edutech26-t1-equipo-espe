@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router'
 
 export function Icon({ name, className = '' }: { name: string; className?: string }) {
@@ -27,6 +28,34 @@ export function Notice({ children, tone = 'info' }: { children: ReactNode; tone?
   return <div role="status" className={`notice notice-${tone}`}><Icon name={tone === 'warning' ? 'warning' : tone === 'success' ? 'check-circle' : 'info'} /><span>{children}</span></div>
 }
 
+export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirmar', danger = false, close, confirm }: {
+  open: boolean; title: string; message: string; confirmLabel?: string; danger?: boolean
+  close: () => void; confirm: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const node = dialog.current
+    if (!node) return
+    if (open && !node.open) node.showModal()
+    else if (!open && node.open) node.close()
+  }, [open])
+  return <dialog ref={dialog} className="access-dialog confirm-dialog" aria-labelledby="confirm-dialog-title"
+    onCancel={event => { event.preventDefault(); close() }}>
+    <div className="stack">
+      <header className="section-title">
+        <div><h2 id="confirm-dialog-title">{title}</h2><p>{message}</p></div>
+        <button type="button" className="icon-button" onClick={close} aria-label="Cerrar"><Icon name="x" /></button>
+      </header>
+      <div className="actions confirm-actions">
+        <button type="button" className="button button-plain" onClick={close}>Cancelar</button>
+        <button type="button" className={`button ${danger ? 'button-danger' : 'button-primary'}`} onClick={confirm}>
+          {danger && <Icon name="trash" />}{confirmLabel}
+        </button>
+      </div>
+    </div>
+  </dialog>
+}
+
 export function Loading({ label = 'Cargando…' }: { label?: string }) {
   return <div className="loading" role="status"><span className="spinner" />{label}</div>
 }
@@ -37,8 +66,9 @@ export function Empty({ title, detail, icon = 'tray', action }: { title: string;
 
 const labels: Record<string, [string, string]> = {
   draft: ['Borrador', 'neutral'], published: ['Publicada', 'green'],
-  pending: ['En cola', 'neutral'], processing: ['Procesando', 'blue'],
+  pending: ['Sin calificar', 'neutral'], processing: ['Procesando', 'blue'],
   completed: ['Calificada', 'green'], needs_review: ['Por revisar', 'amber'], failed: ['Fallida', 'red'],
+  needs_regrade: ['Recalificación pendiente', 'amber'],
   proposed: ['Propuesta', 'blue'], pending_review: ['Por validar', 'amber'], needs_more_evidence: ['Falta evidencia', 'amber'],
   accepted: ['Aceptado', 'green'], rejected: ['Descartado', 'neutral'], approved: ['Aprobado', 'green'],
   equivalent_skills: ['Habilidades equivalentes', 'green'],

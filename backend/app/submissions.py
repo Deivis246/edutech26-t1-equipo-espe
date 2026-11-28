@@ -4,16 +4,16 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as FormUpload
 
 from .assessments import Config, DB, get_or_404, questions_for
 from .findings import extra_candidates, replace_findings
-from .grading import Grade, grade
+from .grading import ENGINE_VERSION, Grade, grade
 from .models import Analysis, Assessment, Finding, Question, Student, Submission, now
-from .processing import STALE_AFTER, apply_grade, dispatch_submission
+from .processing import STALE_AFTER, apply_grade, dispatch_submission, process_submission
 from .schemas import AnalysisReview, AnalysisView, SubmissionAnalysis, SubmissionInput, SubmissionView
 from .storage import save_upload
 
@@ -100,15 +100,114 @@ async def create_submission(request: Request, db: DB, settings: Config, tasks: B
                                            upload=upload)
     else:
         raise HTTPException(415, "Usa application/json o multipart/form-data.")
-    tasks.add_task(dispatch_submission, settings, item.id, item.attempt_id)
+    if item.source == "typed":
+        tasks.add_task(dispatch_submission, settings, item.id, item.attempt_id)
     return submission_view(item)
 
 
 @router.get("/assessments/{id}/submissions", response_model=list[SubmissionView])
 def list_submissions(id: UUID, db: DB):
-    get_or_404(db, Assessment, id)
-    rows = db.scalars(select(Submission).where(Submission.assessment_id == id).order_by(Submission.submitted_at))
-    return [submission_view(item) for item in rows]
+    assessment = get_or_404(db, Assessment, id)
+    rows = db.scalars(select(Submission).where(Submission.assessment_id == id).order_by(Submission.submitted_at)).all()
+    if not rows:
+        return []
+    records = db.execute(select(Analysis.submission_id, Analysis.score, Analysis.engine_version)
+                         .where(Analysis.submission_id.in_([item.id for item in rows]))).all()
+    scores: dict[UUID, list[float | None]] = {}
+    old_engine_ids = set()
+    for submission_id, score, engine_version in records:
+        scores.setdefault(submission_id, []).append(score)
+        if engine_version != ENGINE_VERSION:
+            old_engine_ids.add(submission_id)
+    max_score = sum(question.max_score for question in questions_for(db, id))
+    scale = assessment.grade_scale or max_score
+    result = []
+    for item in rows:
+        view = submission_view(item)
+        item_scores = scores.get(item.id, [])
+        total = None
+        if item.processing_status == "completed" and item_scores and all(value is not None for value in item_scores) and max_score:
+            total = round(sum(item_scores) * scale / max_score, 4)
+        needs_regrade = item.source == "file" and (0 < item.graded_version < assessment.configuration_version
+            or item.id in old_engine_ids) \
+            and item.processing_status in {"completed", "needs_review", "failed"}
+        result.append(view.model_copy(update={"total_score": total, "max_score": scale,
+                                             "needs_regrade": needs_regrade}))
+    return result
+
+
+@router.delete("/submissions/{id}", status_code=204)
+def delete_submission(id: UUID, db: DB, settings: Config):
+    item = get_or_404(db, Submission, id, lock=True)
+    if item.processing_status == "processing":
+        raise HTTPException(409, "Espera a que termine la calificación antes de borrar esta entrega.")
+    assessment_id = item.assessment_id
+    path = None
+    if item.file_ref:
+        root = settings.local_upload_dir.resolve()
+        candidate = (root / item.file_ref).resolve()
+        if candidate.parent == root:
+            path = candidate
+    analysis_ids = list(db.scalars(select(Analysis.id).where(Analysis.submission_id == id)))
+    if analysis_ids:
+        db.execute(delete(Finding).where(Finding.analysis_id.in_(analysis_ids)))
+        db.execute(delete(Analysis).where(Analysis.id.in_(analysis_ids)))
+    db.delete(item)
+    db.flush()
+    from .diagnosis import sync_groups
+    sync_groups(db, assessment_id)
+    db.commit()
+    if path:
+        path.unlink(missing_ok=True)
+
+
+@router.post("/assessments/{id}/grade", status_code=202)
+def grade_submissions(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks):
+    assessment = get_or_404(db, Assessment, id)
+    if assessment.status != "published":
+        raise HTTPException(409, "Publica la evaluación antes de mandar las entregas a calificar.")
+    rows = db.scalars(select(Submission).where(Submission.assessment_id == id)).all()
+    queued = []
+    for item in rows:
+        if item.source != "file" or item.processing_status not in {"pending", "failed"}:
+            continue
+        if item.processing_status == "failed":
+            item.attempt_id, item.failure, item.updated_at = uuid4(), None, now()
+            item.processing_status = "pending"
+        queued.append((item.id, item.attempt_id, item.graded_version > 0))
+    if not queued:
+        raise HTTPException(409, "No hay archivos pendientes para mandar a calificar.")
+    db.commit()
+    for submission_id, attempt_id, regrade in queued:
+        tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=regrade)
+    return {"queued": len(queued)}
+
+
+@router.post("/assessments/{id}/regrade", status_code=202)
+def regrade_submissions(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks):
+    assessment = get_or_404(db, Assessment, id, lock=True)
+    if assessment.status != "published":
+        raise HTTPException(409, "Publica la evaluación antes de recalificar entregas.")
+    rows = db.scalars(select(Submission).where(Submission.assessment_id == id).with_for_update()).all()
+    old_engine_ids = set(db.scalars(select(Analysis.submission_id).where(
+        Analysis.submission_id.in_([item.id for item in rows]), Analysis.engine_version != ENGINE_VERSION
+    )).all()) if rows else set()
+    queued = []
+    for item in rows:
+        stale_rubric = 0 < item.graded_version < assessment.configuration_version
+        stale_engine = item.id in old_engine_ids
+        if item.source != "file" or not (stale_rubric or stale_engine) \
+                or item.processing_status not in {"completed", "needs_review", "failed"}:
+            continue
+        item.attempt_id, item.failure, item.updated_at = uuid4(), None, now()
+        item.processing_status = "processing"
+        queued.append((item.id, item.attempt_id))
+    if not queued:
+        raise HTTPException(409, "No hay entregas anteriores que necesiten recalificación.")
+    db.commit()
+    for submission_id, attempt_id in queued:
+        tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=True)
+    return {"queued": len(queued)}
 
 
 @router.get("/submissions/{id}/file", response_class=FileResponse)
@@ -123,6 +222,32 @@ def original_file(id: UUID, db: DB, settings: Config):
                                  "Content-Security-Policy": "sandbox"})
 
 
+@router.post("/submissions/{id}/transcribe")
+def transcribe_missing(id: UUID, db: DB, settings: Config):
+    from . import provider
+    item = get_or_404(db, Submission, id)
+    if item.source != "file" or item.processing_status != "needs_review":
+        raise HTTPException(409, "Selecciona una entrega con archivo pendiente de revisión.")
+    try:
+        extracted = provider.extract(settings, settings.local_upload_dir / item.file_ref,
+                                     item.file_mime, questions_for(db, item.assessment_id))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(422, "No se pudo leer el archivo original. Puedes completar la revisión manualmente.") from exc
+    available = {answer.question_id: answer for answer in extracted.answers if answer.text.strip()}
+    updated = 0
+    for record in db.scalars(select(Analysis).where(Analysis.submission_id == id).with_for_update()):
+        answer = available.get(record.question_id)
+        if answer and record.review_required and not record.recognized_text and record.corrected_text is None and record.reviewed_at is None:
+            record.recognized_text = answer.text
+            record.confidence = answer.confidence
+            record.evidence = "Comprueba los símbolos de la transcripción con el archivo original."
+            updated += 1
+    db.commit()
+    if not updated:
+        raise HTTPException(422, "No se identificaron nuevas respuestas numeradas. Puedes transcribirlas en Revisar respuesta.")
+    return {"updated": updated}
+
+
 @router.post("/submissions/{id}/retry", response_model=SubmissionView, status_code=202)
 def retry(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks):
     item = get_or_404(db, Submission, id, lock=True)
@@ -133,7 +258,11 @@ def retry(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks):
     item.attempt_id, item.updated_at = uuid4(), now()
     item.processing_status, item.failure = "pending", None
     db.commit()
-    tasks.add_task(dispatch_submission, settings, item.id, item.attempt_id)
+    processor = process_submission if item.source == "file" else dispatch_submission
+    if item.source == "file" and item.graded_version > 0:
+        tasks.add_task(processor, settings, item.id, item.attempt_id, regrade=True)
+    else:
+        tasks.add_task(processor, settings, item.id, item.attempt_id)
     return submission_view(item)
 
 
@@ -146,9 +275,11 @@ def submission_analysis(id: UUID, db: DB):
     else:
         results = []
     max_score = sum(q.max_score for q in questions_for(db, item.assessment_id))
-    return SubmissionAnalysis(submission=submission_view(item), max_score=max_score,
-                              total_score=sum(record.score for record in results) if results and
-                              all(record.score is not None for record in results) else None,
+    scale = db.get(Assessment, item.assessment_id).grade_scale or max_score
+    total = None
+    if max_score and results and all(record.score is not None for record in results):
+        total = round(sum(record.score for record in results) * scale / max_score, 4)
+    return SubmissionAnalysis(submission=submission_view(item), max_score=scale, total_score=total,
                               results=[AnalysisView.model_validate(record) for record in results])
 
 
@@ -195,5 +326,7 @@ def review(id: UUID, payload: AnalysisReview, db: DB, settings: Config):
                                                    Analysis.review_required.is_(True)).limit(1))
     item.processing_status = "needs_review" if remaining else "completed"
     item.updated_at = now()
+    from .diagnosis import sync_groups
+    sync_groups(db, item.assessment_id)
     db.commit()
     return record

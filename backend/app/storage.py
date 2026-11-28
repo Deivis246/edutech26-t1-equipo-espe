@@ -11,7 +11,7 @@ FORMATS = {
 }
 
 
-def save_upload(root: Path, submission_id: UUID, upload: UploadFile, limit_mb: int):
+def validate_upload(upload: UploadFile, limit_mb: int):
     rule = FORMATS.get(upload.content_type)
     if rule is None:
         raise HTTPException(415, "Carga un archivo PNG, JPG o PDF.")
@@ -23,6 +23,11 @@ def save_upload(root: Path, submission_id: UUID, upload: UploadFile, limit_mb: i
     if upload.file.tell() > limit_mb * 1024 * 1024:
         raise HTTPException(413, f"El archivo supera {limit_mb} MB.")
     upload.file.seek(0)
+    return extension
+
+
+def save_upload(root: Path, submission_id: UUID, upload: UploadFile, limit_mb: int):
+    extension = validate_upload(upload, limit_mb)
     root.mkdir(parents=True, exist_ok=True)
     path = root / (submission_id.hex + extension)
     try:

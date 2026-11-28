@@ -1,9 +1,12 @@
 export type Course = { id: string; name: string; subject: string; teacher_id: string }
-export type Student = { id: string; class_id: string; display_name: string }
+export type Student = {
+  id: string; class_id: string; nombre1: string; nombre2: string; apellido1: string; apellido2: string; display_name: string
+}
 export type Concept = { id: string; name: string; description: string; activity: string; observable_errors: string[] }
 export type SkillSuggestion = { skill_id: string; reason: string; prerequisites: Concept[] }
 
 export type AssessmentInput = {
+  grade_scale?: number | null
   class_id: string
   title: string
   subject: string
@@ -25,7 +28,7 @@ export type QuestionInput = {
   expected_answer: string
   max_score: number
   skill: string
-  rubric: { steps: string[]; partial_credit: boolean; criteria: Criterion[] }
+  rubric: { problem?: string; answer_points?: number | null; steps: string[]; partial_credit: boolean; criteria: Criterion[] }
 }
 export type Question = QuestionInput & { id: string; assessment_id: string; position: number; rubric_version: number }
 export type Exam = Assessment & { questions: Question[] }
@@ -33,7 +36,8 @@ export type Exam = Assessment & { questions: Question[] }
 export type Processing = 'pending' | 'processing' | 'completed' | 'needs_review' | 'failed'
 export type Submission = {
   id: string; assessment_id: string; student_id: string; source: 'typed' | 'file'; processing_status: Processing
-  failure: string | null; submitted_at: string; file_url: string | null
+  failure: string | null; submitted_at: string; file_url: string | null; total_score: number | null; max_score: number | null
+  needs_regrade: boolean
 }
 export type QuestionAnalysis = {
   id: string; question_id: string; recognized_text: string; corrected_text: string | null

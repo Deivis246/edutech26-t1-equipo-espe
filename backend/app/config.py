@@ -19,8 +19,10 @@ class Settings(BaseSettings):
     n8n_webhook_url: str | None = None
     n8n_webhook_token: SecretStr | None = None
     ai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     ai_vision_model: str = "gpt-4o-mini"
     ai_text_model: str = "gpt-4o-mini"
+    gemini_text_model: str = "gemini-3.6-flash"
     ocr_confidence_threshold: float = Field(default=0.75, ge=0, le=1)
     demo_mock_ai: bool = True
 
@@ -31,7 +33,7 @@ class Settings(BaseSettings):
         if self.n8n_webhook_url and not (self.internal_api_token and self.n8n_webhook_token):
             raise ValueError("Configura INTERNAL_API_TOKEN y N8N_WEBHOOK_TOKEN para activar n8n.")
         if not self.demo_mock_ai and not self.ai_api_key:
-            raise ValueError("Configura AI_API_KEY o activa DEMO_MOCK_AI.")
+            raise ValueError("Configura AI_API_KEY para activar visión externa, o deja DEMO_MOCK_AI=true.")
         for secret in (self.demo_api_token, self.internal_api_token, self.n8n_webhook_token):
             if secret is not None and len(secret.get_secret_value()) < 24:
                 raise ValueError("Los tokens de acceso deben tener al menos 24 caracteres.")

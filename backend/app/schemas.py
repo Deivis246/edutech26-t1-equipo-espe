@@ -24,10 +24,26 @@ class CourseView(Model):
     teacher_id: str
 
 
+class CourseInput(Model):
+    name: Annotated[ShortText, Field(max_length=160)]
+    subject: Annotated[ShortText, Field(max_length=80)]
+
+
+class StudentInput(Model):
+    nombre1: Annotated[ShortText, Field(max_length=60)]
+    nombre2: Annotated[ShortText, Field(max_length=60)]
+    apellido1: Annotated[ShortText, Field(max_length=60)]
+    apellido2: Annotated[ShortText, Field(max_length=60)]
+
+
 class StudentView(Model):
     id: str
     class_id: str
     display_name: str
+    nombre1: str
+    nombre2: str
+    apellido1: str
+    apellido2: str
 
 
 class ConceptFields(Model):
@@ -72,7 +88,9 @@ class Criterion(Model):
 
 
 class Rubric(Model):
-    steps: list[ShortText] = Field(default_factory=list, max_length=12)
+    problem: AnswerText = ""
+    answer_points: float | None = Field(default=None, ge=0, le=1000)
+    steps: list[Text] = Field(default_factory=list, max_length=100)
     partial_credit: bool = False
     criteria: list[Criterion] = Field(default_factory=list, max_length=12)
 
@@ -87,6 +105,12 @@ class QuestionInput(Model):
 
     @model_validator(mode="after")
     def validate_rubric(self):
+        weight = self.rubric.answer_points
+        if weight is not None:
+            if weight > self.max_score or (weight < self.max_score and not self.rubric.steps):
+                raise ValueError("Revisa los pesos e incluye el procedimiento que se calificará.")
+            if self.rubric.criteria:
+                raise ValueError("Esta pregunta usa ponderación global.")
         if sum(item.points for item in self.rubric.criteria) > self.max_score + 1e-8:
             raise ValueError("Los puntos de la rúbrica superan el puntaje de la pregunta.")
         return self
@@ -100,6 +124,7 @@ class QuestionView(QuestionInput):
 
 
 class AssessmentInput(Model):
+    grade_scale: Points | None = None
     class_id: Code
     title: ShortText
     subject: Annotated[ShortText, Field(max_length=80)] = "Matemáticas"
@@ -109,6 +134,7 @@ class AssessmentInput(Model):
 
 
 class AssessmentSummary(Model):
+    grade_scale: float | None
     id: UUID
     class_id: str
     title: str
@@ -149,6 +175,9 @@ class SubmissionView(Model):
     failure: str | None
     submitted_at: datetime
     file_url: str | None = None
+    total_score: float | None = None
+    max_score: float | None = None
+    needs_regrade: bool = False
 
 
 class OCRAnswer(TypedAnswer):
@@ -206,6 +235,7 @@ class FindingProposal(Model):
     step: Text
     observed_issue: Text
     confidence: Confidence
+    finding_type: Literal["expected_skill_gap", "additional_prerequisite_gap"] | None = None
 
 
 class FindingProposals(BaseModel):

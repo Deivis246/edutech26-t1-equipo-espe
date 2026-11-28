@@ -9,10 +9,10 @@ from .models import Question
 from .schemas import Criterion, CriterionResult, Rubric
 
 
-ENGINE_VERSION = "1.0.0"
+ENGINE_VERSION = "1.4.0"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
-TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "²": "^2", "³": "^3"})
+TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9"})
 
 
 def term(node: ast.expr):
@@ -39,7 +39,18 @@ def term(node: ast.expr):
         and isinstance(node.right, ast.Constant)
         and type(node.right.value) is int
         and 0 <= node.right.value <= 6
-        and (node.right.value <= 1 or isinstance(node.left, (ast.Name, ast.Constant)))
+        and (
+            node.right.value <= 1
+            or isinstance(node.left, (ast.Name, ast.Constant))
+            or (
+                not left.is_number
+                and not any(
+                    isinstance(child, ast.BinOp) and isinstance(child.op, ast.Pow)
+                    and not isinstance(child.left, ast.Name)
+                    for child in ast.walk(node.left)
+                )
+            )
+        )
     ):
         return left ** node.right.value
     raise ValueError("Operación no compatible.")
@@ -93,6 +104,18 @@ def equivalent(candidate: str, reference: str) -> bool | None:
 
 def final_match(question: Question, final: str) -> bool | None:
     reference = question.expected_answer
+    constant_ending = r"(.+?)[+-]c"
+    target = re.fullmatch(constant_ending, "".join(reference.lower().split()))
+    if target and question.question_type in {"numeric", "expression", "open_response"}:
+        candidate = re.fullmatch(constant_ending, "".join(final.lower().split()))
+        try:
+            derivative = polynomial(target[1]).diff()
+            if candidate is None:
+                polynomial(final)
+                return False
+            return polynomial(candidate[1]).diff() == derivative
+        except (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError):
+            return None
     if question.question_type == "numeric" and "=" in final:
         return equivalent(final.rsplit("=", 1)[1], reference)
     if question.question_type == "modeling":
@@ -137,8 +160,14 @@ def grade(question: Question, text: str, *, ambiguous: bool = False) -> Grade:
         return Grade(0, False, "Respuesta en blanco confirmada.", "respuesta_en_blanco", [])
 
     rubric = Rubric.model_validate(question.rubric)
+    if rubric.answer_points is not None:
+        # A substitution and its differential can appear together on one line.
+        procedure_lines = text.splitlines() if "\n" in text else lines(text)
+        steps = [step.strip() for step in procedure_lines if step.strip()]
     final = steps[-1]
     matches = final_match(question, final)
+    if rubric.answer_points is not None:
+        return weighted_grade(question, rubric, steps, matches)
     criteria = []
     for criterion in rubric.criteria:
         matched_step = next((step for step in steps if criterion_matches(step, criterion)), None)
@@ -160,12 +189,42 @@ def grade(question: Question, text: str, *, ambiguous: bool = False) -> Grade:
                          None, criteria)
         return Grade(question.max_score, False, final, None, criteria)
     if matches is None:
-        return Grade(None, True, "El motor requiere revisión para esta forma de respuesta.", None, criteria)
+        return Grade(None, True, "No pude comparar automáticamente esta forma de respuesta. Confirma la transcripción o califícala manualmente.", None, criteria)
 
     score = 0.0
     if rubric.partial_credit:
         score = min(round(sum(item.points or 0 for item in criteria), 4), question.max_score)
     return Grade(score, False, final, "resultado_no_equivalente", criteria)
+
+
+def weighted_grade(question, rubric, steps, matches):
+    def normalize(line):
+        return "".join(line.translate(TRANSLATION).casefold().split()).replace(";", ",").replace("**", "^")
+
+    if normalize(steps[-1]) == normalize(question.expected_answer):
+        matches = True
+    process_points = question.max_score - rubric.answer_points
+    available = list(steps[:-1])
+    results = []
+    count = 0
+    references = rubric.steps[:]
+    if len(references) > 1 and normalize(references[-1]) == normalize(question.expected_answer):
+        references.pop()
+    for index, reference in enumerate(references, 1):
+        match = next((i for i, line in enumerate(available) if normalize(line) == normalize(reference)), None)
+        evidence = available.pop(match) if match is not None else None
+        count += int(evidence is not None)
+        results.append(CriterionResult(label=f"Paso {index}", status="verified" if evidence else "not_verified",
+                                       points=process_points / len(references) if evidence else 0, evidence=evidence))
+    if matches is None and rubric.answer_points:
+        return Grade(None, True, "No pude interpretar automáticamente la respuesta final. Confirma la transcripción o califícala manualmente.", None, results)
+    if matches is True and process_points and available and count < len(references):
+        return Grade(None, True, "La respuesta final coincide, pero los pasos no coinciden con la rúbrica. Puede ser un procedimiento alternativo; revísalo para reconocer su validez.", None, results)
+    score = rubric.answer_points if matches else 0
+    if references:
+        score += process_points * count / len(references)
+    return Grade(min(question.max_score, round(score, 6)), False, steps[-1],
+                 None if score >= question.max_score else "procedimiento_incompleto" if matches else "resultado_no_equivalente", results)
 
 
 def reference_procedure_has_conflict(steps: list[str], answer: str) -> bool:

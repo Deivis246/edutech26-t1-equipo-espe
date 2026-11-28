@@ -8,7 +8,8 @@ FastAPI publica los esquemas y tipos en `/docs` y `/openapi.json`. Los IDs de ev
 
 | Método y ruta | Uso |
 | --- | --- |
-| `GET /api/classes`, `GET /api/classes/{class_id}/students` | Cursos y estudiantes de la demo. |
+| `GET /api/classes`, `POST /api/classes` | Consultar y crear cursos. Crear recibe `name` y `subject`. |
+| `GET /api/classes/{class_id}/students`, `POST /api/classes/{class_id}/students` | Consultar y matricular estudiantes en un curso. Crear recibe `display_name`; la API genera el identificador. |
 | `GET /api/skills`, `GET /api/skills/{skill_id}/prerequisites` | Catálogo y prerrequisitos de una habilidad. |
 | `POST /api/skills/suggestions` | Enviar `statement` y opcionalmente `topic` y `level`. Devuelve sugerencias con `skill_id`, `reason` y `prerequisites` para que el docente decida. |
 | `POST /api/skills`, `PUT /api/skills/{skill_id}`, `DELETE /api/skills/{skill_id}` | Mantener el catálogo revisado por el docente. La eliminación exige que el concepto esté libre de referencias. |
@@ -30,6 +31,8 @@ Una pregunta incluye `statement`, `question_type`, `max_score`, `expected_answer
 | `GET /api/assessments/{id}/submissions` | Consultar estados de entregas. |
 | `GET /api/submissions/{id}/analysis` | Consultar puntaje, criterios, transcripción, evidencia y estado. |
 | `GET /api/submissions/{id}/file` | Obtener el archivo original. |
+| `POST /api/assessments/{id}/procedure-photo` | Transcribir un JPG o PNG para el campo de procedimiento de un borrador. Recibe `file` y devuelve `text`. |
+| `POST /api/submissions/{id}/transcribe` | Releer un archivo pendiente de revisión y rellenar transcripciones ausentes. |
 | `POST /api/analysis/{id}/review` | Confirmar o corregir texto y, opcionalmente, asignar un puntaje con justificación. |
 | `POST /api/submissions/{id}/retry` | Reintentar una entrega fallida o detenida por más de cinco minutos. |
 
@@ -43,13 +46,13 @@ La entrega pasa por `pending` y `processing` hasta `completed`, `needs_review` o
 | --- | --- |
 | `GET /api/assessments/{id}/findings`, `GET /api/assessments/{id}/diagnosis` | Hallazgos con evidencia, grupos y conteos por concepto. |
 | `PATCH /api/findings/{id}/decision` | Recibe `status` y `note`. Para aceptar una hipótesis adicional, explica la verificación docente en `note`. |
-| `GET /api/assessments/{id}/groups`, `PATCH /api/groups/{id}/decision` | Listar y decidir sobre grupos. El PATCH recibe `status` y, opcionalmente, `student_ids` para ajustar miembros con evidencia aceptada. |
+| `GET /api/assessments/{id}/groups`, `PATCH /api/groups/{id}/decision` | Listar y decidir sobre grupos sugeridos automáticamente cuando dos o más estudiantes comparten una falencia respaldada. El PATCH recibe `status` y, opcionalmente, `student_ids` para ajustar miembros con evidencia elegible. |
 | `POST /api/assessments/{id}/recommendations/generate` | Solicitar actividades para grupos aprobados. Responde `202`. |
 | `GET /api/assessments/{id}/recommendations` | Listar propuestas de refuerzo. |
 | `POST /api/recommendations/{id}/approve`, `PUT /api/recommendations/{id}`, `POST /api/recommendations/{id}/reject` | Aprobar, editar o descartar una recomendación. La edición recibe `title`, `objective`, `activity` y `rationale`. |
 | `POST /api/interventions`, `GET /api/assessments/{id}/interventions` | Registrar y consultar intervenciones. Enviar `recommendation_id`, `date_applied`, `notes` y `participant_ids` del grupo. |
 
-Los tipos de hallazgo son `expected_skill_gap` y `additional_prerequisite_gap`. El análisis guarda hallazgos en `pending_review`. Los estados del modelo son `proposed`, `pending_review`, `accepted`, `rejected` y `needs_more_evidence`. Los grupos y las recomendaciones usan `proposed`, `approved` y `rejected`. Las señales de confianza son heurísticas.
+Los tipos de hallazgo son `expected_skill_gap` y `additional_prerequisite_gap`. El análisis guarda hallazgos en `pending_review`. Los estados del modelo son `proposed`, `pending_review`, `accepted`, `rejected` y `needs_more_evidence`. Los grupos y las recomendaciones usan `proposed`, `approved` y `rejected`. Las señales de confianza son heurísticas; la agrupación automática requiere evidencia con confianza de al menos 0.75 o validación docente. El modo demo sin `GEMINI_API_KEY` no usa IA generativa.
 
 ## Reevaluación y progreso
 

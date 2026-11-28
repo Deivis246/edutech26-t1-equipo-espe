@@ -29,6 +29,10 @@ class Student(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     class_id: Mapped[str] = mapped_column(ForeignKey("classes.id"), index=True)
     display_name: Mapped[str] = mapped_column(String(100))
+    nombre1: Mapped[str] = mapped_column(String(60), default="")
+    nombre2: Mapped[str] = mapped_column(String(60), default="")
+    apellido1: Mapped[str] = mapped_column(String(60), default="")
+    apellido2: Mapped[str] = mapped_column(String(60), default="")
 
 
 class Concept(Base):
@@ -54,6 +58,7 @@ class Assessment(Base):
     __table_args__ = (CheckConstraint("status IN ('draft','published')"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    grade_scale: Mapped[float | None]
     class_id: Mapped[str] = mapped_column(ForeignKey("classes.id"), index=True)
     title: Mapped[str] = mapped_column(String(160))
     subject: Mapped[str] = mapped_column(String(80))
@@ -61,6 +66,7 @@ class Assessment(Base):
     subtopic: Mapped[str] = mapped_column(String(120))
     level: Mapped[str] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(15), default="draft")
+    configuration_version: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     baseline_assessment_id: Mapped[UUID | None] = mapped_column(ForeignKey("assessments.id"))
 
@@ -101,6 +107,7 @@ class Submission(Base):
     processing_status: Mapped[str] = mapped_column(String(20), default="pending")
     failure: Mapped[str | None] = mapped_column(Text)
     attempt_id: Mapped[UUID] = mapped_column(default=uuid4)
+    graded_version: Mapped[int] = mapped_column(default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

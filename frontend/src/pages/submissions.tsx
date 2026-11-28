@@ -1,78 +1,232 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from 'react-router'
-import demo from '../../../data/demo_answers.json'
-import { keys, originalFile, processing, useApi, useConnection, useHealth, useSave, useStudents, useSubmissions } from '../api'
+import { Link, useParams } from 'react-router'
+import { keys, originalFile, processing, useApi, useConnection, useSave, useStudents, useSubmissions } from '../api'
 import { useCurrentExam } from '../App'
-import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, Notice, SectionTitle, dateLabel, examPath, number, studentName } from '../components'
+import { Badge, ButtonLink, ConfirmDialog, Empty, ErrorBox, Field, Icon, Loading, Notice, SectionTitle, dateLabel, examPath, number, studentName } from '../components'
 import type { Analysis, Exam, Question, QuestionAnalysis, Student, Submission } from '../types'
 
-const demoExpected = {
-  baseline: ['x = 3', '5/6', '3x + 6', '2x + 3 = 11'],
-  followup: ['x = 5', '7/12', '4x + 12', '3x - 2 = 10'],
+type BulkEntry = { key: string; file: File; studentId?: string }
+type BulkMatch = BulkEntry & { student?: Student; issue?: string; uploaded?: boolean }
+
+function normalizedName(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
-function SubmissionForm({ exam, students, existing }: { exam: Exam; students: Student[]; existing: Submission[] }) {
-  const health = useHealth()
-  const navigate = useNavigate()
+function matchBulkFile(entry: BulkEntry, students: Student[]): BulkMatch {
+  const { file } = entry
+  const extension = file.name.lastIndexOf('.')
+  if (!['png', 'jpg', 'jpeg'].includes(file.name.slice(extension + 1).toLowerCase())) {
+    return { ...entry, issue: 'La carga colectiva solo acepta fotos PNG o JPG.' }
+  }
+  if (entry.studentId) {
+    const student = students.find(item => item.id === entry.studentId)
+    if (student) return { ...entry, student }
+  }
+  const stem = extension > 0 ? file.name.slice(0, extension) : file.name
+  const parts = stem.split('_')
+  if (extension < 0 || parts.length !== 2 || parts.some(part => !/^[\p{L}\p{M}\d-]+$/u.test(part))) {
+    return { ...entry, issue: 'Formato de nombre inválido. Usa apellido_nombre.png o apellido_nombre.jpg.' }
+  }
+  const [surname, givenName] = parts.map(normalizedName)
+  const matches = students.filter(student => {
+    const surnames = [student.apellido1, student.apellido2].map(normalizedName)
+    const givenNames = [student.nombre1, student.nombre2].map(normalizedName)
+    return surnames.includes(surname) && givenNames.includes(givenName) && surname !== givenName
+  })
+  if (!matches.length) return { ...entry, issue: 'Este archivo no se pudo enlazar con ningún estudiante.' }
+  if (matches.length > 1) return { ...entry, issue: 'El nombre coincide con varios estudiantes. Enlázalo manualmente.' }
+  return { ...entry, student: matches[0] }
+}
+
+function ImagePreviewDialog({ file, close }: { file: File; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [url, setUrl] = useState('')
+  const [zoom, setZoom] = useState(100)
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file)
+    setUrl(objectUrl)
+    if (dialog.current && !dialog.current.open) dialog.current.showModal()
+    return () => URL.revokeObjectURL(objectUrl)
+  }, [file])
+  return <dialog ref={dialog} className="access-dialog bulk-preview-dialog" aria-labelledby="bulk-preview-title" onCancel={close}>
+    <div className="stack">
+      <header className="section-title"><div><h2 id="bulk-preview-title">Vista previa</h2><p>{file.name}</p></div>
+        <button type="button" className="icon-button" onClick={close} aria-label="Cerrar"><Icon name="x" /></button>
+      </header>
+      <div className="actions preview-controls">
+        <button type="button" className="button button-secondary" disabled={zoom <= 50} onClick={() => setZoom(value => Math.max(50, value - 25))}>
+          <Icon name="magnifying-glass-minus" />Alejar</button>
+        <span>{zoom}%</span>
+        <button type="button" className="button button-secondary" disabled={zoom >= 300} onClick={() => setZoom(value => Math.min(300, value + 25))}>
+          <Icon name="magnifying-glass-plus" />Acercar</button>
+        <button type="button" className="button button-plain" onClick={() => setZoom(100)}>Restablecer</button>
+        <a className="button button-plain" href={url} download={file.name}><Icon name="download-simple" />Descargar</a>
+      </div>
+      <div className="bulk-preview-scroll"><img src={url} alt={`Vista previa de ${file.name}`} style={{ width: `${zoom}%` }} /></div>
+    </div>
+  </dialog>
+}
+
+function FileWarningDialog({ files, close }: { files: string[]; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal()
+  }, [])
+  return <dialog ref={dialog} className="access-dialog" aria-labelledby="bulk-warning-title" onCancel={close}>
+    <div className="stack">
+      <header className="section-title"><h2 id="bulk-warning-title">Archivos sin enlace</h2>
+        <button type="button" className="icon-button" onClick={close} aria-label="Cerrar"><Icon name="x" /></button>
+      </header>
+      <p>Estos archivos no se asociarán a ningún estudiante. Corrige el nombre o súbelos uno por uno:</p>
+      <ul className="compact-list">{files.map(file => <li key={file}><strong>{file}</strong></li>)}</ul>
+      <button type="button" className="button button-primary" onClick={close}>Entendido</button>
+    </div>
+  </dialog>
+}
+
+function SubmissionForm({ exam, students, existing, onUploaded }: {
+  exam: Exam; students: Student[]; existing: Submission[]; onUploaded: () => void
+}) {
+  const uploadForm = useRef<HTMLFormElement>(null)
   const save = useSave<Submission>([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
-  const [mode, setMode] = useState<'typed' | 'file'>('typed')
   const [student, setStudent] = useState('')
-  const [answers, setAnswers] = useState<Record<string, string>>({})
   const available = students.filter(item => !existing.some(submission => submission.student_id === item.id))
   const selected = available.find(item => item.id === student)?.id ?? available[0]?.id ?? ''
-  const scenario = exam.baseline_assessment_id ? 'followup' : 'baseline'
-  const fixture = health.data?.ai_mode === 'demo'
-    && exam.class_id === 'mat-sec-demo'
-    && exam.questions.length === demoExpected[scenario].length
-    && exam.questions.every((question, index) => question.expected_answer === demoExpected[scenario][index])
-    ? demo.students.find(item => item.student_id === selected)?.[scenario] : undefined
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const body = mode === 'file' ? new FormData() : null
-    if (body) {
-      const file = form.get('file')
-      if (!(file instanceof File) || !file.size) return
-      body.set('file', file)
-      body.set('assessment_id', exam.id)
-      body.set('student_id', selected)
-    }
-    const data = body ?? { assessment_id: exam.id, student_id: selected,
-      answers: exam.questions.map(question => ({ question_id: question.id, text: answers[question.id] ?? '' })) }
-    save.mutate({ path: '/submissions', data }, { onSuccess: item => navigate(examPath(exam.id, `entregas/${item.id}`)) })
+    const formData = new FormData(event.currentTarget)
+    const file = formData.get('file')
+    if (!(file instanceof File) || !file.size || !selected) return
+    formData.set('assessment_id', exam.id)
+    formData.set('student_id', selected)
+    save.mutate({ path: '/submissions', data: formData }, { onSuccess: () => {
+      uploadForm.current?.reset()
+      onUploaded()
+    } })
   }
 
   if (!available.length) return <Empty title="El curso está al día" detail="Cada estudiante tiene una entrega para esta evaluación." icon="check-circle" />
-  return <form className="stack" onSubmit={submit}>
-    <Field label="Estudiante"><select required value={selected} onChange={event => { setStudent(event.target.value); setAnswers({}) }}>
+  return <form ref={uploadForm} className="stack" onSubmit={submit}>
+    <Field label="Estudiante"><select required value={selected} onChange={event => setStudent(event.target.value)}>
       {available.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}
     </select></Field>
-    <div className="segmented" aria-label="Formato de entrega">
-      <button type="button" aria-pressed={mode === 'typed'} onClick={() => setMode('typed')}><Icon name="keyboard" /> Texto digitado</button>
-      <button type="button" aria-pressed={mode === 'file'} onClick={() => setMode('file')}><Icon name="upload-simple" /> Archivo</button>
-    </div>
-    {mode === 'file' ? <>
-      <Field label="Archivo de la evaluación" hint="PNG, JPG o PDF."><input type="file" name="file" accept="image/png,image/jpeg,application/pdf" required /></Field>
-      {health.data?.ai_mode === 'demo' && <Notice>En modo demo, el archivo pasa a revisión docente para transcribir las respuestas.</Notice>}
-    </> : <>
-      {fixture && <div className="actions"><button type="button" className="button button-secondary" onClick={() =>
-        setAnswers(Object.fromEntries(exam.questions.map((question, index) => [question.id, fixture[index]])))}>
-        <Icon name="clipboard-text" /> Usar respuestas de ejemplo
-      </button></div>}
-      <p className="muted">Escribe un paso por línea. Deja el campo vacío solo si el estudiante no respondió.</p>
-      {exam.questions.map(question => <Field key={question.id} label={`${question.position}. ${question.statement}`}>
-        <textarea rows={2} maxLength={2000} value={answers[question.id] ?? ''}
-          onChange={event => setAnswers(previous => ({ ...previous, [question.id]: event.target.value }))} />
-      </Field>)}
-    </>}
+    <Field label="Archivo de la evaluación" hint="Sube una foto clara (PNG o JPG) o un PDF con las respuestas del estudiante.">
+      <input type="file" name="file" accept="image/png,image/jpeg,application/pdf" required />
+    </Field>
+    <Notice>Al registrar la entrega, el sistema analiza el archivo y prepara la transcripción para revisión docente.</Notice>
     <ErrorBox error={save.error} />
     <div className="actions"><button className="button button-primary" disabled={save.isPending || !selected}>
-      <Icon name="upload-simple" />{save.isPending ? 'Registrando…' : 'Registrar entrega'}
+      <Icon name="upload-simple" />{save.isPending ? 'Subiendo archivo…' : 'Guardar archivo'}
     </button></div>
   </form>
+}
+
+function BulkSubmissionForm({ exam, students, existing, onUploaded }: {
+  exam: Exam; students: Student[]; existing: Submission[]; onUploaded: (count: number) => void
+}) {
+  const save = useSave<Submission>([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
+  const [entries, setEntries] = useState<BulkEntry[]>([])
+  const [uploadedKeys, setUploadedKeys] = useState<Set<string>>(new Set())
+  const [uploading, setUploading] = useState(false)
+  const [result, setResult] = useState('')
+  const [warningOpen, setWarningOpen] = useState(false)
+  const [linkingKey, setLinkingKey] = useState('')
+  const [previewFile, setPreviewFile] = useState<File | null>(null)
+  const existingIds = new Set(existing.filter(item => item.source === 'file').map(item => item.student_id))
+  const preview = entries.map(entry => matchBulkFile(entry, students))
+  const fileCounts = new Map<string, number>()
+  for (const row of preview) if (row.student) fileCounts.set(row.student.id, (fileCounts.get(row.student.id) ?? 0) + 1)
+  const checked = preview.map(row => {
+    if (uploadedKeys.has(row.key)) return { ...row, uploaded: true }
+    if (!row.student) return row
+    if (existingIds.has(row.student.id)) return { ...row, issue: 'Este estudiante ya tiene un archivo en esta evaluación.' }
+    if ((fileCounts.get(row.student.id) ?? 0) > 1) return { ...row, issue: 'Hay varios archivos para este estudiante. Deja solo uno.' }
+    return row
+  })
+  const ready = checked.filter((row): row is BulkMatch & { student: Student } => Boolean(row.student && !row.issue && !row.uploaded))
+  const unmatched = checked.filter(row => row.issue)
+
+  function selectFiles(event: ChangeEvent<HTMLInputElement>) {
+    const next = Array.from(event.target.files ?? []).map((file, index) => ({
+      key: `${file.name}-${file.size}-${file.lastModified}-${index}`, file,
+    }))
+    setEntries(next)
+    setUploadedKeys(new Set())
+    setResult('')
+    setWarningOpen(false)
+    if (next.some(entry => matchBulkFile(entry, students).issue)) setWarningOpen(true)
+  }
+
+  function linkFile(key: string, studentId: string) {
+    setEntries(previous => previous.map(entry => entry.key === key ? { ...entry, studentId: studentId || undefined } : entry))
+    setLinkingKey('')
+  }
+
+  async function uploadRecognized() {
+    setUploading(true)
+    let uploaded = 0
+    const failures: string[] = []
+    for (const row of ready) {
+      const data = new FormData()
+      data.set('file', row.file)
+      data.set('assessment_id', exam.id)
+      data.set('student_id', row.student!.id)
+      try {
+        await save.mutateAsync({ path: '/submissions', data })
+        uploaded += 1
+        setUploadedKeys(previous => new Set(previous).add(row.key))
+      } catch (error) {
+        failures.push(`${row.file.name}: ${error instanceof Error ? error.message : 'No se pudo subir.'}`)
+      }
+    }
+    setUploading(false)
+    if (!failures.length && uploaded > 0 && !unmatched.length) {
+      onUploaded(uploaded)
+      return
+    }
+    setResult(failures.length
+      ? `Se subieron ${uploaded} archivo(s). Revisa estos errores: ${failures.join(' · ')}`
+      : `Se enlazaron y subieron ${uploaded} archivo(s) correctamente.`)
+  }
+
+  return <div className="stack">
+    <Field label="Fotos de las entregas" hint="Selecciona varias fotos PNG o JPG. Cada archivo puede llamarse apellido_nombre.png o apellido_nombre.jpg; también puedes enlazarlo manualmente.">
+      <input type="file" accept="image/png,image/jpeg" multiple onChange={selectFiles} />
+    </Field>
+    <Notice>El programa compara apellido y nombre del archivo con la lista del curso. Los enlaces ambiguos o no reconocidos se excluyen.</Notice>
+    {checked.length > 0 && <div className="table-scroll"><table><thead><tr><th>Archivo</th><th>Estudiante enlazado</th><th>Resultado</th></tr></thead>
+      <tbody>{checked.map(row => <tr key={row.key}>
+        <td><button type="button" className="file-preview-link" onClick={() => setPreviewFile(row.file)}>{row.file.name}</button></td>
+        <td>{row.student?.display_name ?? '—'}</td>
+        <td><div className="bulk-result-cell"><span>{row.uploaded ? 'Archivo subido · pendiente de calificación' : row.issue ?? 'Listo para subir'}</span><div className="actions">
+          {row.issue && !row.uploaded && <button type="button" className="icon-button danger-button" aria-label={`Eliminar ${row.file.name}`}
+            title="Eliminar archivo" onClick={() => setEntries(previous => previous.filter(entry => entry.key !== row.key))}>
+            <Icon name="trash" /></button>}
+          {!row.uploaded && row.issue && !row.issue.includes('ya tiene un archivo') && <button type="button" className="button button-plain"
+            onClick={() => setLinkingKey(linkingKey === row.key ? '' : row.key)}>
+            <Icon name="link-simple" />{linkingKey === row.key ? 'Cancelar' : 'Enlazar'}</button>}
+        </div>
+        {linkingKey === row.key && <select aria-label={`Seleccionar estudiante para ${row.file.name}`} value={row.student?.id ?? ''}
+          onChange={event => linkFile(row.key, event.target.value)}>
+          <option value="">Selecciona un estudiante</option>
+          {students.map(student => <option key={student.id} value={student.id} disabled={existingIds.has(student.id)}>
+            {student.display_name}{existingIds.has(student.id) ? ' · ya tiene entrega' : ''}
+          </option>)}
+        </select>}
+        </div></td>
+      </tr>)}</tbody></table></div>}
+    {unmatched.length > 0 && <Notice tone="warning">{unmatched.length} archivo(s) no se enlazarán. Corrige sus nombres o súbelos individualmente.</Notice>}
+    {result && <Notice tone={result.startsWith('Se subieron') && result.includes('errores') ? 'warning' : 'success'}>{result}</Notice>}
+    <ErrorBox error={save.error} />
+    <div className="actions"><button type="button" className="button button-primary" disabled={!ready.length || uploading}
+      onClick={() => void uploadRecognized()}><Icon name="upload-simple" />
+      {uploading ? 'Subiendo archivos…' : `Subir ${ready.length} archivo(s) reconocidos`}</button></div>
+    {warningOpen && unmatched.length > 0 && <FileWarningDialog files={unmatched.map(row => row.file.name)} close={() => setWarningOpen(false)} />}
+    {previewFile && <ImagePreviewDialog file={previewFile} close={() => setPreviewFile(null)} />}
+  </div>
 }
 
 export function Submissions() {
@@ -80,27 +234,95 @@ export function Submissions() {
   const students = useStudents(exam.class_id)
   const submissions = useSubmissions(exam.id)
   const items = submissions.data ?? []
-  const [expanded, setExpanded] = useState(false)
+  const [uploadMode, setUploadMode] = useState<'list' | 'single' | 'bulk'>('list')
+  const [uploadSuccess, setUploadSuccess] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
+  const [gradeSent, setGradeSent] = useState(false)
+  const gradeBatch = useSave<{ queued: number }>([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
+  const deleteDelivery = useSave([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
+  const studentCount = students.data?.length ?? 0
+  const uploadedCount = items.filter(item => item.source === 'file').length
+  const hasUngradedFiles = items.some(item => item.source === 'file' && (item.processing_status === 'pending'
+    || (item.processing_status === 'failed' && !item.needs_regrade)))
+  const hasStaleGrades = items.some(item => item.needs_regrade)
+  function sendToGrade() {
+    gradeBatch.mutate({ path: `/assessments/${exam.id}/grade` }, { onSuccess: () => setGradeSent(true) })
+  }
+  function sendToRegrade() {
+    gradeBatch.mutate({ path: `/assessments/${exam.id}/regrade` }, { onSuccess: () => setGradeSent(true) })
+  }
+  if (uploadMode !== 'list' && students.data && submissions.data) return <div className="stack">
+    <button type="button" className="back-link button-plain" onClick={() => setUploadMode('list')}>
+      <Icon name="caret-left" /> Volver a entregas
+    </button>
+    <section className="surface padded stack">
+      <SectionTitle title={uploadMode === 'single' ? 'Subir una entrega' : 'Subir entregas del curso'}
+        detail={uploadMode === 'single' ? 'Selecciona al estudiante y su archivo.' : 'Selecciona fotos con nombre apellido_nombre para enlazarlas automáticamente.'} />
+      {uploadMode === 'single'
+        ? <SubmissionForm exam={exam} students={students.data} existing={items} onUploaded={() => {
+          setUploadMode('list')
+          setUploadSuccess('Archivo subido y asociado al estudiante. Ya aparece en la lista de entregas.')
+        }} />
+        : <BulkSubmissionForm exam={exam} students={students.data} existing={items} onUploaded={count => {
+          setUploadMode('list')
+          setUploadSuccess(`Se subieron ${count} archivo(s) y ya aparecen en la lista de entregas.`)
+        }} />}
+    </section>
+  </div>
   return <div className="stack">
     <section className="surface">
-      <SectionTitle title="Entregas de estudiantes" detail="Consulta el procesamiento y abre una entrega para revisar sus respuestas."
-        action={exam.status === 'published' && <button type="button" className="button button-primary"
-          aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><Icon name={expanded ? 'x' : 'plus'} />
-          {expanded ? 'Cerrar registro' : 'Nueva entrega'}</button>} />
+      <SectionTitle title="Entregas de estudiantes" detail="Sube los archivos disponibles y manda a calificar cuando quieras; los estudiantes sin archivo quedan pendientes."
+        action={exam.status === 'published' && <div className="actions">
+          {hasStaleGrades && <button type="button" className="button button-secondary" disabled={gradeBatch.isPending}
+            onClick={sendToRegrade}><Icon name="arrow-clockwise" />
+            {gradeBatch.isPending ? 'Enviando…' : 'Recalificar pruebas'}</button>}
+          {hasUngradedFiles && <button type="button" className="button button-primary" disabled={gradeBatch.isPending}
+            onClick={sendToGrade}><Icon name="check-circle" />
+            {gradeBatch.isPending ? 'Enviando…' : 'Mandar a calificar'}</button>}
+          <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('single') }}>
+            <Icon name="user-plus" />Subir uno por uno</button>
+          <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('bulk') }}>
+            <Icon name="upload-simple" />Subir todos los archivos</button>
+        </div>} />
       <ErrorBox error={submissions.error ?? students.error} />
+      {uploadSuccess && <Notice tone="success"><Icon name="check-circle" />{uploadSuccess}</Notice>}
+      <ErrorBox error={gradeBatch.error} />
+      <ErrorBox error={deleteDelivery.error} />
+      {hasStaleGrades && <div className="card-footer"><Notice tone="warning">La configuración del examen cambió. Estas calificaciones deben actualizarse con la rúbrica vigente.</Notice></div>}
+      {students.data && <div className="card-footer"><Notice>
+        Archivos recibidos: {uploadedCount} de {studentCount} estudiantes.
+        {' Puedes mandar a calificar las entregas cargadas cuando quieras; quienes no tengan archivo quedan pendientes.'}
+      </Notice></div>}
+      {gradeSent && <div className="card-footer"><Notice tone="success">Entregas enviadas a calificar. El estado y las notas se actualizarán aquí.</Notice></div>}
       {exam.status === 'draft' && <div className="card-footer"><Notice>Publica la evaluación para habilitar las entregas.</Notice></div>}
       {submissions.isPending ? <Loading /> : !items.length ? <Empty icon="tray" title="Aún no hay entregas registradas" />
-        : <div className="table-scroll"><table><thead><tr><th>Estudiante</th><th>Origen</th><th>Fecha</th><th>Estado</th><th><span className="sr-only">Abrir</span></th></tr></thead>
+        : <div className="table-scroll"><table><thead><tr><th>Estudiante</th><th>Fecha</th><th>Nota</th><th>Estado</th><th>Acciones</th></tr></thead>
           <tbody>{items.map(item => <tr key={item.id}>
             <td><Link className="table-name" to={examPath(exam.id, `entregas/${item.id}`)}>
               <span className="table-icon"><Icon name="user-circle" /></span><strong>{studentName(students.data ?? [], item.student_id)}</strong>
-            </Link></td><td>{item.source === 'typed' ? 'Texto digitado' : 'Archivo'}</td><td>{dateLabel(item.submitted_at)}</td>
-            <td><Badge status={item.processing_status} /></td><td><ButtonLink to={examPath(exam.id, `entregas/${item.id}`)} variant="plain">Ver entrega</ButtonLink></td>
+            </Link></td><td>{dateLabel(item.submitted_at)}</td>
+            <td>{item.needs_regrade ? 'Pendiente de recalificación' : item.processing_status === 'completed' && item.total_score !== null
+              ? `${number.format(item.total_score)} / ${number.format(item.max_score ?? exam.grade_scale ?? 0)}`
+              : item.processing_status === 'processing' ? 'Calificando…'
+                : item.processing_status === 'needs_review' ? 'Revisión docente pendiente'
+                  : item.processing_status === 'failed' ? 'Error al calificar' : 'Sin calificar todavía'}</td>
+            <td><Badge status={item.needs_regrade ? 'needs_regrade' : item.processing_status} /></td>
+            <td><div className="actions actions-nowrap"><ButtonLink to={examPath(exam.id, `entregas/${item.id}`)} variant="plain">Ver entrega</ButtonLink>
+              <button type="button" className="button button-danger delete-submission" title="Eliminar entrega"
+                aria-label={`Eliminar entrega de ${studentName(students.data ?? [], item.student_id)}`}
+                disabled={deleteDelivery.isPending || item.processing_status === 'processing'}
+                onClick={() => setDeleteTarget({ id: item.id, name: studentName(students.data ?? [], item.student_id) })}>
+                <Icon name="trash" /></button>
+            </div></td>
           </tr>)}</tbody></table></div>}
     </section>
-    {expanded && students.data && submissions.data && <section className="surface padded stack">
-      <SectionTitle title="Registrar entrega" /><SubmissionForm exam={exam} students={students.data} existing={items} />
-    </section>}
+      {deleteTarget && <ConfirmDialog open title="Eliminar entrega"
+        message={`Se eliminarán el archivo y los resultados de ${deleteTarget.name}. Esta acción no se puede deshacer.`}
+        confirmLabel="Eliminar entrega" danger close={() => setDeleteTarget(null)} confirm={() => {
+          const id = deleteTarget.id
+          setDeleteTarget(null)
+          deleteDelivery.mutate({ path: `/submissions/${id}`, method: 'DELETE' })
+        }} />}
   </div>
 }
 
@@ -201,12 +423,17 @@ export function SubmissionReview() {
         action={<Badge status={state} />} />
       <ErrorBox error={query.error ?? retry.error ?? list.error} />
       {waiting && <Loading label="Procesando la entrega…" />}
+      {state === 'pending' && <Notice>Archivo recibido. La calificación comenzará cuando el profesor pulse «Mandar a calificar».</Notice>}
       {state === 'needs_review' && <Notice tone="warning">El puntaje total está pendiente hasta que revises las respuestas marcadas.</Notice>}
       {state === 'failed' && <Notice tone="warning">{data.submission.failure ?? 'No se pudo procesar esta entrega.'}</Notice>}
       {!waiting && state !== 'failed' && <div className="actions">
         <span className="points">Puntaje total · {data.total_score === null ? 'Pendiente' : `${number.format(data.total_score)} / ${number.format(data.max_score)}`}</span>
         <ButtonLink to={examPath(exam.id, 'hallazgos')} variant="secondary" icon="magnifying-glass">Ver hallazgos</ButtonLink>
       </div>}
+      {state === 'needs_review' && data.submission.file_url && data.results.some(r => r.review_required && !r.recognized_text && r.corrected_text === null) &&
+        <button className="button button-secondary" disabled={retry.isPending}
+          onClick={() => retry.mutate({ path: `/submissions/${submissionId}/transcribe` })}>
+          {retry.isPending ? 'Leyendo archivo…' : 'Leer respuestas sin transcripción'}</button>}
       {canRetry && <div className="actions"><button className="button button-secondary" disabled={retry.isPending}
         onClick={() => retry.mutate({ path: `/submissions/${submissionId}/retry` })}><Icon name="arrow-clockwise" />Reintentar entrega</button></div>}
     </section>

@@ -241,6 +241,22 @@
   .followup .bar-track span { background: #237b5b; }
   .access-dialog { border: 1px solid var(--border); border-radius: 15px; width: min(100% - 2rem, 480px); padding: 1.3rem; color: var(--text); box-shadow: 0 15px 55px #09271942; }
   .access-dialog::backdrop { background: #142b2366; }
+  .confirm-dialog { width: min(100% - 2rem, 540px); }
+  .confirm-dialog .section-title { align-items: flex-start; }
+  .confirm-dialog .section-title h2 { margin-bottom: .4rem; }
+  .confirm-dialog .section-title p { margin: 0; color: var(--muted); line-height: 1.55; }
+  .confirm-actions { justify-content: flex-end; margin-top: .7rem; }
+  .bulk-preview-dialog { width: min(96vw, 1100px); max-height: 94vh; overflow: auto; }
+  .bulk-preview-scroll { max-height: min(68vh, 800px); overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: #edf2ee; text-align: center; }
+  .bulk-preview-scroll img { display: block; height: auto; max-width: none; margin-inline: auto; }
+  .preview-controls { align-items: center; }
+  .bulk-result-cell { display: grid; gap: .4rem; }
+  .bulk-result-cell .actions { align-items: center; }
+  .file-preview-link { border: 0; padding: 0; color: var(--primary); background: transparent; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: zoom-in; font: inherit; }
+  .danger-button { color: #b42318; }
+  .danger-button:hover { background: #fef0ee; border-color: #f3b7b1; }
+  .actions-nowrap { flex-wrap: nowrap; white-space: nowrap; }
+  .delete-submission { min-width: 37px; padding-inline: .6rem; }
 }
 
 @layer responsive {

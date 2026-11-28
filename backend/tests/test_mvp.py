@@ -1,5 +1,6 @@
 import os
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -11,10 +12,24 @@ from sqlalchemy.engine import make_url
 from backend.app.config import Settings, get_settings
 from backend.app.grading import equivalent, grade
 from backend.app.main import create_app
+from backend.app.local_ocr import extract
 from backend.app.models import Base, Question, Submission
 from backend.app.database import database
 from backend.app.schemas import FindingProposal, FindingProposals, OCRAnswer, OCRResult
 from database.init_demo import COURSE_ID, seed
+
+
+class OCRTests(TestCase):
+    def test_accepts_numbered_answers_when_ocr_omits_space(self):
+        questions = [SimpleNamespace(id=uuid4(), position=i) for i in (1, 2)]
+        page = SimpleNamespace(width=1000)
+        rows = [[(70, line, 0.95)] for line in ("1)20", "24", "2) 30", "35.0")]
+        with patch("backend.app.local_ocr.pages", return_value=[page]), patch(
+            "backend.app.local_ocr.read_lines", return_value=rows
+        ):
+            answers = extract(None, "image/png", questions).answers
+        self.assertEqual([answer.question_id for answer in answers], [q.id for q in questions])
+        self.assertEqual([answer.text for answer in answers], ["20\n24", "30\n35.0"])
 
 
 class MathTests(TestCase):
@@ -36,6 +51,16 @@ class MathTests(TestCase):
         self.assertEqual(outcome.criteria_results[0].evidence, "3/6 + 2/6")
         self.assertIsNone(grade(question, "?", ambiguous=True).score)
         self.assertIsNone(grade(question, "5/6").score)
+
+    def test_weighted_antiderivative_matches_equivalent_answer_and_procedure(self):
+        question = Question(question_type="numeric", expected_answer="(x^2+1)^3/3+C", max_score=5,
+                            rubric={"answer_points": 3, "steps": [
+                                "u=x^2+1, du=2x dx", "∫ u^2 du", "(x^2+1)^3/3+C",
+                            ]})
+        procedure = "u=x²+1; du=2x dx\n∫ u² du\n"
+        self.assertEqual(grade(question, procedure + "x^6/3+x^4+x^2+C").score, 5)
+        self.assertEqual(grade(question, procedure + "x^6/3+x^4+x^2").score, 2)
+        self.assertIsNone(grade(question, procedure + "x^6/3+x^4+x^2+C", ambiguous=True).score)
 
     def test_modeling_distinguishes_equation_from_solution(self):
         question = Question(question_type="modeling", expected_answer="2x + 3 = 11",

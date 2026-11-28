@@ -22,9 +22,12 @@ En **FALLARAÍZ**, la Inteligencia Artificial se utiliza en dos planos diferenci
    * **Regla de seguridad:** Si la confianza de lectura es baja o faltan respuestas, **no se inventa texto ni se asigna cero automáticamente**; n8n enruta la prueba a estado **`needs_review`** para revisión docente junto a la imagen original.
 2. **Calificación asistida (Reglas + SymPy):**
    * Las expresiones matemáticas compatibles se validan de forma determinista con **SymPy** junto a la rúbrica configurada por el docente (permitiendo crédito parcial). No se depende de SymPy para comprensión pedagógica.
-3. **Clasificación de errores y recomendaciones:**
-   * La IA clasifica posibles errores usando categorías controladas y siempre devuelve la evidencia observable (texto o paso) que lo sustenta.
-   * Las recomendaciones de refuerzo por grupo se generan en formato JSON restringido a partir de un catálogo permitido y se guardan en estado **`proposed`**, requiriendo aprobación explícita del docente.
+3. **Diagnóstico de errores y agrupación:**
+   * Con `GEMINI_API_KEY` configurada, Gemini Developer API analiza las respuestas usando habilidades y prerrequisitos del catálogo; debe citar un paso literal. FastAPI valida que el concepto y la evidencia pertenezcan al catálogo y a la transcripción. El OCR permanece local con `DEMO_MOCK_AI=true`.
+   * Los estudiantes con la misma dificultad respaldada se agrupan automáticamente como propuesta. El docente puede editar integrantes y aprobarla. Sin `GEMINI_API_KEY` solo se producen reglas heurísticas.
+   * La cuota gratuita de Google AI Studio indica que el contenido puede usarse para mejorar sus productos. El diagnóstico no envía nombres ni identificadores de estudiantes, pero sí enunciados y procedimientos; para datos reales se requiere autorización institucional y de los participantes.
+4. **Recomendaciones:**
+   * Las actividades se generan en formato JSON restringido a partir de un catálogo permitido y se guardan en estado **`proposed`**, requiriendo aprobación explícita del docente.
 
 ---
 

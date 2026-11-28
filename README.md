@@ -109,13 +109,32 @@ Con Docker Desktop abierto (o Docker Engine con Compose), ejecuta desde la raíz
 docker compose up --build
 ```
 
-Abre el [panel docente local](http://127.0.0.1:5173) cuando los servicios estén listos. Compose instala las dependencias dentro de los contenedores, inicia PostgreSQL y FastAPI, y carga el curso ficticio y sus evaluaciones. Puedes entrar sin token docente. Esta demo procesa las entregas con FastAPI y usa el modo simulado para OCR.
+Abre el [panel docente local](http://127.0.0.1:5173) cuando los servicios estén listos. Compose instala las dependencias dentro de los contenedores, inicia PostgreSQL y FastAPI, y carga el curso ficticio y sus evaluaciones. Puedes entrar sin token docente. FastAPI analiza automáticamente cada entrega JPG, PNG o PDF. El modo demo usa OCR local. Si habilitas el proveedor de visión, FastAPI usa OCR local cuando el proveedor falla o deja respuestas vacías.
+
+En **Cursos** puedes crear más cursos y agregar estudiantes a cada uno. Para crear una evaluación, selecciónala desde el curso correspondiente; así queda vinculada a su lista de estudiantes.
 
 Si ya tenías Vite o FastAPI corriendo manualmente, deténlos con `Ctrl+C` antes de usar Compose para liberar los puertos `5173` y `8000`. Puedes usar `docker compose logs backend` para revisar el inicio. `docker compose down` detiene el entorno y conserva los datos en los volúmenes locales.
 
 ## Arranque manual sin Docker
 
-Usa Python 3.12 o superior, Node.js 24 y un servidor PostgreSQL activo. Crea una base vacía llamada `fallaraiz` en PostgreSQL, por ejemplo desde pgAdmin o con `createdb -h 127.0.0.1 -U postgres fallaraiz` si el usuario `postgres` administra tu instalación. Los comandos siguientes se ejecutan desde la raíz en PowerShell.
+Usa Python 3.12, Node.js 24 y un servidor PostgreSQL activo. Crea una base vacía llamada `fallaraiz` en PostgreSQL, por ejemplo desde pgAdmin o con `createdb -h 127.0.0.1 -U postgres fallaraiz` si el usuario `postgres` administra tu instalación. Los comandos siguientes se ejecutan desde la raíz en PowerShell.
+
+### Entorno virtual de Python (`.venv`)
+
+La carpeta `.venv` contiene Python y las dependencias instaladas para este proyecto. Está excluida de Git porque es local de cada equipo: **cada integrante que use el arranque manual debe crearla después de clonar el repositorio**. No se descarga con `git pull`, no se copia de otra computadora y no se sube a Git. Si usas Docker Compose, no necesitas crearla: Docker instala las dependencias dentro del contenedor.
+
+En PowerShell, desde la raíz del repositorio:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r backend/requirements.txt
+```
+
+Si PowerShell bloquea la activación, puedes dejarla sin activar y ejecutar Python con su ruta completa: `\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt` y `\.venv\Scripts\python.exe -m database.init_demo --seed`. Para salir del entorno activado usa `deactivate`.
+
+Después copia `.env.example` como `.env`, configura `DATABASE_URL` y continúa con los pasos de arranque manual. No compartas el `.env`; cada persona configura sus propias claves y conexión.
 
 ```powershell
 py -m venv .venv
@@ -123,7 +142,7 @@ py -m venv .venv
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Completa `DATABASE_URL` en el `.env` de la raíz con tu conexión, por ejemplo `postgresql://postgres:TU_CLAVE@127.0.0.1:5432/fallaraiz`. Deja `DEMO_API_TOKEN` y `N8N_WEBHOOK_URL` vacíos y `DEMO_MOCK_AI=true` para usar la demo local.
+Completa `DATABASE_URL` en el `.env` de la raíz con tu conexión, por ejemplo `postgresql://postgres:TU_CLAVE@127.0.0.1:5432/fallaraiz`. Deja `DEMO_API_TOKEN` y `N8N_WEBHOOK_URL` vacíos y `DEMO_MOCK_AI=true` para usar la demo local. Para diagnóstico generativo sin cargo, crea una clave de Gemini Developer API en un proyecto Free Tier de Google AI Studio **sin asociar facturación** y ponla en `GEMINI_API_KEY`; deja `DEMO_MOCK_AI=true` para mantener el OCR local. En la cuota gratuita Google puede usar el contenido enviado para mejorar sus productos; no envíes datos reales de estudiantes sin autorización. La API puede limitar solicitudes gratuitas.
 
 ```powershell
 .\.venv\Scripts\python.exe -m database.init_demo --seed

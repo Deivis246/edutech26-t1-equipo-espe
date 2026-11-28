@@ -20,16 +20,20 @@ from .schemas import (
 
 router = APIRouter(tags=["diagnóstico y refuerzo"])
 logger = logging.getLogger(__name__)
+AUTO_GROUP_CONFIDENCE = 0.75
 
 
-def finding_rows(db, assessment_id, *, accepted=False):
+def finding_rows(db, assessment_id, *, eligible=False):
     query = select(Finding, Analysis, Submission, Concept).join(
         Analysis, Analysis.id == Finding.analysis_id,
     ).join(Submission, Submission.id == Analysis.submission_id).join(Concept, Concept.id == Finding.concept_id).where(
         Submission.assessment_id == assessment_id, Submission.processing_status.in_(("completed", "needs_review")),
     )
-    if accepted:
-        query = query.where(Finding.status == "accepted", Analysis.review_required.is_(False))
+    if eligible:
+        query = query.where(
+            Finding.status != "rejected", Analysis.review_required.is_(False),
+            ((Finding.status == "accepted") | (Finding.confidence >= AUTO_GROUP_CONFIDENCE)),
+        )
     return db.execute(query.order_by(Finding.finding_type, Submission.student_id, Finding.id)).all()
 
 
@@ -52,11 +56,11 @@ def list_findings(id: UUID, db: DB):
     return [finding_view(*row) for row in finding_rows(db, id)]
 
 
-def accepted_by_skill(db, assessment_id):
-    accepted = defaultdict(list)
-    for row in finding_rows(db, assessment_id, accepted=True):
-        accepted[row[0].concept_id].append(row)
-    return accepted
+def findings_by_concept(db, assessment_id):
+    grouped = defaultdict(list)
+    for row in finding_rows(db, assessment_id, eligible=True):
+        grouped[row[0].concept_id].append(row)
+    return grouped
 
 
 def group_members(db, group_id):
@@ -70,14 +74,16 @@ def write_members(db, group, student_ids):
 
 
 def sync_groups(db, assessment_id):
-    accepted = accepted_by_skill(db, assessment_id)
+    findings = findings_by_concept(db, assessment_id)
     existing = {group.skill_id: group for group in db.scalars(
         select(Group).where(Group.assessment_id == assessment_id)
     )}
-    for skill in sorted(set(existing) | set(accepted)):
-        evidence = accepted[skill]
+    for skill in sorted(set(existing) | set(findings)):
+        evidence = findings[skill]
         supported = {row[2].student_id for row in evidence}
         group = existing.get(skill)
+        if len(supported) < 2 and group is None:
+            continue
         if group is None:
             group = Group(assessment_id=assessment_id, skill_id=skill,
                           label=f"Refuerzo · {evidence[0][3].name}")
@@ -86,7 +92,7 @@ def sync_groups(db, assessment_id):
         current = set(group_members(db, group.id))
         if group.status == "proposed" and current != supported:
             write_members(db, group, supported)
-        elif not current <= supported and group.status == "approved":
+        elif current != supported and group.status == "approved":
             group.status = "proposed"
             write_members(db, group, supported)
             recommendation = db.scalar(select(Recommendation).where(Recommendation.group_id == group.id))
@@ -123,10 +129,10 @@ def group_view(db, group, evidence):
 @router.get("/assessments/{id}/groups", response_model=list[GroupView])
 def list_groups(id: UUID, db: DB):
     get_or_404(db, Assessment, id)
-    evidence = accepted_by_skill(db, id)
+    evidence = findings_by_concept(db, id)
     groups = db.scalars(select(Group).where(Group.assessment_id == id).order_by(Group.skill_id))
     result = [group_view(db, group, evidence[group.skill_id]) for group in groups]
-    return [group for group in result if group.student_ids or group.status == "rejected"]
+    return [group for group in result if len(group.student_ids) >= 2 or group.status == "rejected"]
 
 
 @router.get("/assessments/{id}/diagnosis", response_model=DiagnosisView)
@@ -147,7 +153,7 @@ def decide_group(id: UUID, payload: GroupDecision, db: DB):
     group = get_or_404(db, Group, id)
     get_or_404(db, Assessment, group.assessment_id, lock=True)
     db.refresh(group)
-    evidence = accepted_by_skill(db, group.assessment_id)[group.skill_id]
+    evidence = findings_by_concept(db, group.assessment_id)[group.skill_id]
     supported = {row[2].student_id for row in evidence}
     current = set(group_members(db, id))
     if payload.student_ids is not None:
@@ -157,9 +163,9 @@ def decide_group(id: UUID, payload: GroupDecision, db: DB):
     else:
         chosen = current
     if payload.status != "rejected" and (not chosen or not chosen <= supported):
-        raise HTTPException(422, "Selecciona estudiantes con hallazgos aceptados en esta habilidad.")
+        raise HTTPException(422, "Selecciona estudiantes con evidencia del análisis para esta dificultad.")
     if payload.student_ids is not None and not chosen <= supported:
-        raise HTTPException(422, "Todos los miembros requieren evidencia aceptada.")
+        raise HTTPException(422, "Todos los integrantes deben tener evidencia de la misma dificultad.")
     if current != chosen:
         write_members(db, group, chosen)
     group.status = payload.status
@@ -179,7 +185,7 @@ def recommendation_view(item, group):
 def generate_recommendations(settings, assessment_id):
     with database(settings).begin() as db:
         get_or_404(db, Assessment, assessment_id, lock=True)
-        accepted = accepted_by_skill(db, assessment_id)
+        findings = findings_by_concept(db, assessment_id)
         rows = db.execute(select(Group, Concept).join(Concept, Concept.id == Group.skill_id).where(
             Group.assessment_id == assessment_id, Group.status == "approved",
         ))
@@ -187,13 +193,13 @@ def generate_recommendations(settings, assessment_id):
             if db.scalar(select(Recommendation.id).where(Recommendation.group_id == group.id)):
                 continue
             members = set(group_members(db, group.id))
-            relevant = [row for row in accepted[group.skill_id] if row[2].student_id in members]
+            relevant = [row for row in findings[group.skill_id] if row[2].student_id in members]
             if not members or {row[2].student_id for row in relevant} != members:
                 continue
             db.add(Recommendation(
                 group_id=group.id, title=f"Práctica guiada: {concept.name}",
                 objective=concept.description, activity=concept.activity,
-                rationale=f"{len(relevant)} hallazgo(s) aceptado(s) en {len(members)} estudiante(s) del grupo.",
+                rationale=f"Grupo sugerido por {len(relevant)} evidencia(s) de {len(members)} estudiante(s) con la misma dificultad. Aprobado por el docente.",
                 status="proposed",
             ))
         db.flush()

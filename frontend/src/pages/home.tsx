@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import type { FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { keys, useApi, useAssessments, useCourses, useStudents, useSubmissions } from '../api'
+import { keys, useApi, useAssessments, useCourses, useSave, useStudents, useSubmissions } from '../api'
 import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, PageTitle, SectionTitle, dateLabel, examPath, studentName } from '../components'
 import type { Assessment, Course, Diagnosis } from '../types'
 
@@ -53,7 +54,7 @@ export function Dashboard() {
   ]
   return <div className="stack page-stack">
     <PageTitle title="Resumen del aula" detail="Evaluaciones, evidencias y seguimiento del aprendizaje."
-      action={<ButtonLink to="/evaluaciones/nueva" icon="plus">Nueva evaluación</ButtonLink>} />
+      action={<ButtonLink to="/cursos" icon="plus">Nueva evaluación</ButtonLink>} />
     <ErrorBox error={courses.error ?? assessments.error ?? submissions.error ?? diagnosis.error} />
     <section className="dashboard-hero" aria-label="Evaluación activa">
       <div className="hero-pattern" aria-hidden="true"><span /><span /><span /><span /></div>
@@ -120,23 +121,69 @@ export function Assessments() {
 
 function CourseCard({ course }: { course: Course }) {
   const students = useStudents(course.id)
+  const [addingStudent, setAddingStudent] = useState(false)
+  const save = useSave([keys.students(course.id)])
+  function addStudent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const data = Object.fromEntries(['nombre1', 'nombre2', 'apellido1', 'apellido2']
+      .map(name => [name, String(fields.get(name) ?? '').trim()]))
+    save.mutate({ path: `/classes/${course.id}/students`, data }, {
+      onSuccess: () => { form.reset(); setAddingStudent(false) },
+    })
+  }
   return <section className="surface">
     <SectionTitle title={course.name} detail={course.subject}
-      action={<ButtonLink to={`/evaluaciones?curso=${encodeURIComponent(course.id)}`} variant="secondary">Ver evaluaciones</ButtonLink>} />
+      action={<div className="actions"><ButtonLink to={`/evaluaciones/nueva?curso=${encodeURIComponent(course.id)}`} icon="plus" variant="primary">Nueva evaluación</ButtonLink>
+        <ButtonLink to={`/evaluaciones?curso=${encodeURIComponent(course.id)}`} variant="secondary">Ver evaluaciones</ButtonLink></div>} />
     {students.isPending && <Loading />}
-    <ErrorBox error={students.error} />
+    <ErrorBox error={students.error ?? save.error} />
     {students.data?.length ? <ul className="compact-list">{students.data.map(student => <li key={student.id}>
-      <span><Icon name="user-circle" /> {student.display_name}</span><code>{student.id}</code>
+      <span><Icon name="user-circle" /> {student.display_name}</span>
     </li>)}</ul> : students.isSuccess && <Empty title="Sin estudiantes" />}
+    <div className="card-footer stack">
+      {addingStudent && <form className="form-grid" onSubmit={addStudent}>
+        <Field label="Primer nombre"><input name="nombre1" required maxLength={60} autoFocus /></Field>
+        <Field label="Segundo nombre"><input name="nombre2" required maxLength={60} /></Field>
+        <Field label="Primer apellido"><input name="apellido1" required maxLength={60} /></Field>
+        <Field label="Segundo apellido"><input name="apellido2" required maxLength={60} /></Field>
+        <button className="button button-primary" disabled={save.isPending}><Icon name="plus" />Agregar</button>
+        <button type="button" className="button button-plain" onClick={() => { setAddingStudent(false); save.reset() }}>Cancelar</button>
+      </form>}
+      {!addingStudent && <button className="button button-secondary" onClick={() => setAddingStudent(true)}><Icon name="user-plus" />Añadir estudiante</button>}
+    </div>
+  </section>
+}
+
+function NewCourse() {
+  const save = useSave([keys.courses])
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    save.mutate({ path: '/classes', data: {
+      name: String(fields.get('name') ?? '').trim(), subject: String(fields.get('subject') ?? '').trim(),
+    } }, { onSuccess: () => form.reset() })
+  }
+  return <section className="surface padded stack">
+    <SectionTitle title="Crear curso" detail="Cada curso mantiene su propia lista de estudiantes y evaluaciones." />
+    <form className="form-grid" onSubmit={submit}>
+      <Field label="Nombre del curso"><input name="name" placeholder="Matemáticas · 10.º A" required maxLength={160} /></Field>
+      <Field label="Asignatura"><input name="subject" placeholder="Matemáticas" required maxLength={80} /></Field>
+      <ErrorBox error={save.error} />
+      <button className="button button-primary" disabled={save.isPending}><Icon name="plus" />{save.isPending ? 'Guardando…' : 'Crear curso'}</button>
+    </form>
   </section>
 }
 
 export function Courses() {
   const courses = useCourses()
   return <div className="stack page-stack">
-    <PageTitle title="Cursos" detail="Consulta las clases y sus estudiantes." />
+    <PageTitle title="Cursos" detail="Organiza tus cursos, sus estudiantes y sus evaluaciones." />
     {courses.isPending && <Loading />}
     <ErrorBox error={courses.error} />
+    <NewCourse />
     {courses.data?.map(course => <CourseCard key={course.id} course={course} />)}
     {courses.isSuccess && !courses.data.length && <section className="surface"><Empty title="Sin cursos disponibles" icon="users-three" /></section>}
   </div>

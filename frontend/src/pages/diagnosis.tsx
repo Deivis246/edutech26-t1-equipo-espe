@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { keys, useApi, useSave, useStudents } from '../api'
+import { keys, useApi, useHealth, useSave, useStudents } from '../api'
 import { useCurrentExam } from '../App'
 import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, Notice, SectionTitle, dateLabel, examPath, number, studentName } from '../components'
 import type { Approval, Diagnosis, EvidenceStatus, Finding, Group, Intervention, Recommendation, Student } from '../types'
@@ -58,8 +58,8 @@ function GroupCard({ group, students, supported, id }: { group: Group; students:
       data: { status, student_ids: status === 'approved' ? chosen : null } })
   }
   return <article className="surface padded stack">
-    <div className="row-between"><div><h3>{group.label}</h3><p className="muted">{group.evidence_count} hallazgos aceptados en el grupo</p></div><Badge status={group.status} /></div>
-    <fieldset className="member-list"><legend>Miembros con evidencia aceptada</legend>
+    <div className="row-between"><div><h3>{group.label}</h3><p className="muted">{group.evidence_count} evidencias detectadas para {group.student_ids.length} estudiantes</p></div><Badge status={group.status} /></div>
+    <fieldset className="member-list"><legend>Estudiantes con evidencia de esta dificultad</legend>
       {supported.map(student => <label className="check" key={student}><input type="checkbox" checked={chosen.includes(student)}
         onChange={event => setChosen(previous => event.target.checked ? [...previous, student] : previous.filter(value => value !== student))} />
         {studentName(students, student)}</label>)}
@@ -77,6 +77,7 @@ export function Findings() {
   const exam = useCurrentExam()
   const diagnosis = useDiagnosis(exam.id)
   const students = useStudents(exam.class_id)
+  const health = useHealth()
   const [filter, setFilter] = useState('all')
   const all = diagnosis.data?.findings ?? []
   const visible = all.filter(item => filter === 'all' || item.student_id === filter)
@@ -84,7 +85,9 @@ export function Findings() {
   const additional = visible.filter(item => item.finding_type === 'additional_prerequisite_gap')
   return <div className="stack">
     <section className="surface padded stack">
-      <SectionTitle title="Hallazgos de aprendizaje" detail="Verifica el paso citado antes de aceptar o descartar una posible dificultad."
+      <SectionTitle title="Hallazgos de aprendizaje" detail={health.data?.ai_mode === 'provider'
+        ? 'Gemini analiza los errores y propone temas para reforzar con base en la evidencia disponible. Si no puede identificar la causa exacta, se muestra una recomendación contextual.'
+        : 'Modo demo: se muestran hallazgos heurísticos. Activa un proveedor de IA para obtener explicaciones específicas de cada error.'}
         action={<button className="button button-secondary" onClick={() => void diagnosis.refetch()} disabled={diagnosis.isFetching}>
           <Icon name="arrow-clockwise" />Actualizar</button>} />
       {all.length > 0 && <Field label="Filtrar por estudiante"><select value={filter} onChange={event => setFilter(event.target.value)}>
@@ -105,11 +108,12 @@ export function Findings() {
       <div className="cards-grid">{additional.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
     </section>}
     <section className="stack">
-      <SectionTitle title="Grupos de refuerzo" detail="Los grupos se forman con hallazgos aceptados por el docente."
+      <SectionTitle title="Grupos de refuerzo" detail="Se agrupan automáticamente estudiantes con evidencia de la misma falencia. Ajusta los integrantes y aprueba cada grupo."
         action={<ButtonLink to={examPath(exam.id, 'refuerzo')} icon="lightbulb" variant="secondary">Ver refuerzo</ButtonLink>} />
       {diagnosis.data?.groups.length ? <div className="cards-grid">
         {diagnosis.data.groups.map(group => {
-          const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status === 'accepted').map(item => item.student_id))]
+          const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status !== 'rejected'
+            && (item.status === 'accepted' || (item.confidence ?? 0) >= 0.75)).map(item => item.student_id))]
           return <GroupCard key={group.id + ':' + group.student_ids.join(',')} group={group} supported={supported} students={students.data ?? []} id={exam.id} />
         })}
       </div> : <section className="surface"><Empty icon="users-three" title="Aún no hay grupos de refuerzo" /></section>}

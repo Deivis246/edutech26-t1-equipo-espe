@@ -8,8 +8,22 @@ from backend.app.models import Assessment, Base, Concept, ConceptRelation, Cours
 
 
 COURSE_ID = "mat-sec-demo"
+DEMO_STUDENTS = (
+    ("Ana", "María", "Pérez", "López"),
+    ("Luis", "Andrés", "Guamán", "Cedeño"),
+    ("Sofía", "Valentina", "Ortega", "Ríos"),
+    ("Mateo", "Sebastián", "Almeida", "Viteri"),
+    ("Camila", "Fernanda", "Torres", "Mena"),
+)
 
 CONCEPTS = [
+    ("general", "Sin clasificar", "Ejercicio sin habilidad específica.", "Revisa el procedimiento con el estudiante.", []),
+    ("suma_numeros_naturales", "Suma de números naturales", "Sumar números naturales de una o más cifras y comprobar el resultado.",
+     "Resuelve sumas de dos cifras explicando unidades y decenas; comprueba cada resultado con una estimación.",
+     ["Obtiene un total incorrecto al sumar unidades y decenas.", "No comprueba si el resultado es razonable."]),
+    ("valor_posicional", "Valor posicional", "Comprender el valor de unidades, decenas y centenas al operar con números naturales.",
+     "Descompón sumandos en unidades y decenas y represéntalos con material base diez antes de sumar.",
+     ["Confunde el valor de una cifra según su posición.", "Desalineación de unidades y decenas al sumar."]),
     ("ecuaciones_primer_grado", "Operaciones inversas", "Aislar la incógnita aplicando la misma operación en ambos miembros.",
      "Resuelve tres ecuaciones de un paso y anota la operación aplicada en cada miembro.",
      ["Suma un término en vez de restarlo para despejar."]),
@@ -34,6 +48,7 @@ CONCEPTS = [
 ]
 
 RELATIONS = [
+    ("suma_numeros_naturales", "valor_posicional"),
     ("suma_fracciones", "fracciones_equivalentes"),
     ("ecuaciones_primer_grado", "sentido_igualdad"),
     ("propiedad_distributiva", "multiplicacion"),
@@ -65,10 +80,17 @@ def seed(session):
     for target, prerequisite in RELATIONS:
         if not session.get(ConceptRelation, (target, prerequisite)):
             session.add(ConceptRelation(target_id=target, prerequisite_id=prerequisite))
-    for index in range(1, 6):
+    for index, names in enumerate(DEMO_STUDENTS, 1):
         student_id = f"est-{index:02d}"
         if not session.get(Student, student_id):
-            session.add(Student(id=student_id, class_id=COURSE_ID, display_name=f"Estudiante {index:02d}"))
+            session.add(Student(id=student_id, class_id=COURSE_ID,
+                                display_name=" ".join(names), nombre1=names[0], nombre2=names[1],
+                                apellido1=names[2], apellido2=names[3]))
+        else:
+            student = session.get(Student, student_id)
+            if student.display_name == f"Estudiante {index:02d}":
+                student.display_name = " ".join(names)
+                student.nombre1, student.nombre2, student.apellido1, student.apellido2 = names
 
     ids = []
     for index, title in enumerate(("Diagnóstico inicial de Matemáticas", "Reevaluación de Matemáticas")):
@@ -98,6 +120,34 @@ def main():
     factory = database(get_settings())
     with factory.begin() as session:
         Base.metadata.create_all(session.connection())
+        session.connection().exec_driver_sql(
+            "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS grade_scale DOUBLE PRECISION"
+        )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS configuration_version INTEGER NOT NULL DEFAULT 1"
+        )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS graded_version INTEGER NOT NULL DEFAULT 0"
+        )
+        for column in ("nombre1", "nombre2", "apellido1", "apellido2"):
+            session.connection().exec_driver_sql(
+                f"ALTER TABLE students ADD COLUMN IF NOT EXISTS {column} VARCHAR(60) NOT NULL DEFAULT ''"
+            )
+        demo_names = {f"est-{index:02d}": names for index, names in enumerate(DEMO_STUDENTS, 1)}
+        for student in session.scalars(select(Student)).all():
+            if student.id in demo_names and student.display_name.startswith("Estudiante "):
+                names = demo_names[student.id]
+                student.nombre1, student.nombre2, student.apellido1, student.apellido2 = names
+                student.display_name = " ".join(names)
+            elif not all((student.nombre1, student.nombre2, student.apellido1, student.apellido2)):
+                parts = student.display_name.split()
+                if len(parts) >= 4:
+                    student.nombre1, student.nombre2, student.apellido1, student.apellido2 = parts[:4]
+        session.connection().exec_driver_sql(
+            "UPDATE submissions SET graded_version = assessments.configuration_version "
+            "FROM assessments WHERE submissions.assessment_id = assessments.id "
+            "AND submissions.processing_status IN ('completed', 'needs_review') AND submissions.graded_version = 0"
+        )
         if args.seed:
             baseline, followup = seed(session)
             print(f"Evaluación inicial: {baseline}\nReevaluación: {followup}")

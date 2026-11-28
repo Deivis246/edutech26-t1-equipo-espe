@@ -1,22 +1,23 @@
 import re
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import provider
+from . import local_ocr, provider
 from .config import Settings, get_settings
 from .database import get_db
-from .models import Assessment, Concept, ConceptRelation, Course, Question, Student
+from .models import Analysis, Assessment, Concept, ConceptRelation, Course, Finding, Question, Student
 from .schemas import (
     AssessmentInput, AssessmentSummary, AssessmentView, BaselineInput, ClassificationDraft, ClassificationInput,
-    ClassificationSuggestion, ConceptFields, ConceptView, CourseView, QuestionInput, QuestionView, RelationInput,
-    StudentView,
+    ClassificationSuggestion, ConceptFields, ConceptView, CourseInput, CourseView, QuestionInput, QuestionView,
+    RelationInput, StudentInput, StudentView,
 )
+from .storage import validate_upload
 
 
 router = APIRouter(tags=["evaluaciones"])
@@ -45,10 +46,30 @@ def list_classes(db: DB):
     return db.scalars(select(Course).order_by(Course.name, Course.id)).all()
 
 
+@router.post("/classes", response_model=CourseView, status_code=201)
+def create_class(payload: CourseInput, db: DB):
+    course = Course(id=f"curso-{uuid4().hex[:12]}", name=payload.name, subject=payload.subject,
+                    teacher_id="docente-demo")
+    db.add(course)
+    db.commit()
+    return course
+
+
 @router.get("/classes/{class_id}/students", response_model=list[StudentView])
 def class_students(class_id: str, db: DB):
     get_or_404(db, Course, class_id)
     return db.scalars(select(Student).where(Student.class_id == class_id).order_by(Student.id)).all()
+
+
+@router.post("/classes/{class_id}/students", response_model=StudentView, status_code=201)
+def create_student(class_id: str, payload: StudentInput, db: DB):
+    get_or_404(db, Course, class_id)
+    values = payload.model_dump()
+    display_name = " ".join(values[key] for key in ("nombre1", "nombre2", "apellido1", "apellido2"))
+    student = Student(id=f"est-{uuid4().hex[:12]}", class_id=class_id, display_name=display_name, **values)
+    db.add(student)
+    db.commit()
+    return student
 
 
 @router.get("/skills", response_model=list[ConceptView])
@@ -165,13 +186,30 @@ def read_assessment(id: UUID, db: DB):
 @router.put("/assessments/{id}", response_model=AssessmentView)
 def edit_assessment(id: UUID, payload: AssessmentInput, db: DB):
     item = get_or_404(db, Assessment, id, lock=True)
-    require_draft(item)
+    if item.grade_scale is not None and payload.grade_scale is None:
+        raise HTTPException(422, "Indica la nota máxima.")
+    validate_allocation(db, id, payload.grade_scale)
     if payload.class_id != item.class_id:
         raise HTTPException(422, "El curso de una evaluación existente es fijo.")
-    for key, value in (payload.model_dump() | {"subtopic": payload.subtopic or ""}).items():
+    values = payload.model_dump() | {"subtopic": payload.subtopic or ""}
+    changed = any(getattr(item, key) != value for key, value in values.items())
+    for key, value in values.items():
         setattr(item, key, value)
+    if changed:
+        item.configuration_version += 1
     db.commit()
     return assessment_view(db, item)
+
+
+def validate_allocation(db, exam_id, scale, *, adding=0, replacing=None, publishing=False):
+    if scale is None:
+        return
+    assigned = sum(q.max_score for q in questions_for(db, exam_id) if q.id != replacing)
+    remaining = scale - assigned - adding
+    if remaining < -1e-8:
+        raise HTTPException(422, f"El puntaje excede la nota máxima por {-remaining:g} puntos.")
+    if publishing and remaining > 1e-8:
+        raise HTTPException(422, f"Faltan {remaining:g} puntos por asignar antes de publicar.")
 
 
 def require_draft(assessment: Assessment):
@@ -190,15 +228,32 @@ def delete_assessment(id: UUID, db: DB):
     db.commit()
 
 
+@router.post("/assessments/{id}/procedure-photo")
+def procedure_photo(id: UUID, db: DB, settings: Config, file: UploadFile):
+    get_or_404(db, Assessment, id)
+    if file.content_type not in {"image/png", "image/jpeg"}:
+        raise HTTPException(415, "Elige una imagen JPG o PNG.")
+    validate_upload(file, settings.max_upload_mb)
+    try:
+        text = local_ocr.transcribe_photo(file.file, file.content_type)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, "No se pudo abrir la imagen. Prueba con otro JPG o PNG.") from exc
+    if not text:
+        raise HTTPException(422, "No se detectó texto. Puedes escribir el procedimiento en el cuadro.")
+    return {"text": text}
+
+
 @router.post("/assessments/{id}/questions", response_model=QuestionView, status_code=201)
 def add_question(id: UUID, payload: QuestionInput, db: DB):
-    require_draft(get_or_404(db, Assessment, id, lock=True))
+    exam = get_or_404(db, Assessment, id, lock=True)
+    validate_allocation(db, id, exam.grade_scale, adding=payload.max_score)
     get_or_404(db, Concept, payload.skill)
     position = db.scalar(select(func.coalesce(func.max(Question.position), 0)).where(Question.assessment_id == id)) + 1
     if position > 30:
         raise HTTPException(422, "La evaluación admite hasta 30 preguntas.")
     question = Question(assessment_id=id, position=position, **payload.model_dump())
     db.add(question)
+    exam.configuration_version += 1
     db.commit()
     return question
 
@@ -206,12 +261,17 @@ def add_question(id: UUID, payload: QuestionInput, db: DB):
 @router.put("/questions/{id}", response_model=QuestionView)
 def edit_question(id: UUID, payload: QuestionInput, db: DB):
     question = get_or_404(db, Question, id)
-    require_draft(get_or_404(db, Assessment, question.assessment_id, lock=True))
+    exam = get_or_404(db, Assessment, question.assessment_id, lock=True)
+    validate_allocation(db, exam.id, exam.grade_scale, adding=payload.max_score, replacing=id)
     db.refresh(question)
     get_or_404(db, Concept, payload.skill)
-    for key, value in payload.model_dump().items():
+    values = payload.model_dump()
+    changed = any(getattr(question, key) != value for key, value in values.items())
+    for key, value in values.items():
         setattr(question, key, value)
-    question.rubric_version += 1
+    if changed:
+        question.rubric_version += 1
+        exam.configuration_version += 1
     db.commit()
     return question
 
@@ -219,7 +279,13 @@ def edit_question(id: UUID, payload: QuestionInput, db: DB):
 @router.delete("/questions/{id}", status_code=204)
 def delete_question(id: UUID, db: DB):
     question = get_or_404(db, Question, id)
-    require_draft(get_or_404(db, Assessment, question.assessment_id, lock=True))
+    exam = get_or_404(db, Assessment, question.assessment_id, lock=True)
+    analyses = db.scalars(select(Analysis).where(Analysis.question_id == id)).all()
+    analysis_ids = [analysis.id for analysis in analyses]
+    if analysis_ids:
+        db.execute(delete(Finding).where(Finding.analysis_id.in_(analysis_ids)))
+        db.execute(delete(Analysis).where(Analysis.id.in_(analysis_ids)))
+    exam.configuration_version += 1
     db.delete(get_or_404(db, Question, id, lock=True))
     db.commit()
 
@@ -229,6 +295,8 @@ def publish(id: UUID, db: DB):
     item = get_or_404(db, Assessment, id, lock=True)
     if not questions_for(db, id):
         raise HTTPException(422, "Agrega al menos una pregunta antes de publicar.")
+    if item.status == "draft":
+        validate_allocation(db, id, item.grade_scale, publishing=True)
     item.status = "published"
     db.commit()
     return assessment_view(db, item)

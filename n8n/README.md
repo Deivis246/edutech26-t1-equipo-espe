@@ -1,6 +1,6 @@
 # Workflows de n8n
 
-Los dos JSON son importables y vienen inactivos. Las reglas de calificación, la validación de evidencia y los cambios de estado se ejecutan en FastAPI.
+Los dos JSON son importables y vienen inactivos. FastAPI procesa los archivos al subirlos. Al configurar n8n, los workflows coordinan las entregas de texto y las recomendaciones. Las reglas de calificación, la validación de evidencia y los cambios de estado se ejecutan en FastAPI.
 
 | Archivo | Webhook | Trabajo en FastAPI |
 | --- | --- | --- |

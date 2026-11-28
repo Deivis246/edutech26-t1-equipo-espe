@@ -79,6 +79,8 @@ export async function originalFile(path: string, token: string, signal: AbortSig
 }
 
 export const keys = {
+  courses: ['courses'] as const,
+  students: (id: string) => ['students', id] as const,
   assessments: ['assessments'] as const,
   exam: (id: string) => ['exam', id] as const,
   submissions: (id: string) => ['submissions', id] as const,
@@ -88,7 +90,7 @@ export const keys = {
   interventions: (id: string) => ['interventions', id] as const,
   comparison: ['comparison'] as const,
 }
-export const processing = (status: Submission['processing_status']) => status === 'pending' || status === 'processing'
+export const processing = (status: Submission['processing_status']) => status === 'processing'
 
 export function useApi<T>(queryKey: readonly string[], path: string, options: {
   enabled?: boolean
@@ -104,9 +106,9 @@ export function useApi<T>(queryKey: readonly string[], path: string, options: {
 }
 
 export const useHealth = () => useApi<Health>(['health'], '/health/ready', { poll: () => 15000 })
-export const useCourses = () => useApi<Course[]>(['courses'], '/classes')
+export const useCourses = () => useApi<Course[]>(keys.courses, '/classes')
 export const useSkills = () => useApi<Concept[]>(['skills'], '/skills')
-export const useStudents = (classId: string) => useApi<Student[]>(['students', classId], `/classes/${classId}/students`, { enabled: Boolean(classId) })
+export const useStudents = (classId: string) => useApi<Student[]>(keys.students(classId), `/classes/${classId}/students`, { enabled: Boolean(classId) })
 export const useAssessments = () => useApi<Assessment[]>(keys.assessments, '/assessments')
 export const useExam = (id: string) => useApi<Exam>(keys.exam(id), `/assessments/${id}`, { enabled: Boolean(id) })
 export const useSubmissions = (id: string) => useApi<Submission[]>(keys.submissions(id), `/assessments/${id}/submissions`, {

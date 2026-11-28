@@ -18,7 +18,7 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health(config: Config):
-        return {"status": "ok", "ai_mode": "demo" if config.demo_mock_ai else "provider",
+        return {"status": "ok", "ai_mode": "provider" if config.gemini_api_key or not config.demo_mock_ai else "demo",
                 "orchestrator": "n8n" if config.n8n_webhook_url else "local"}
 
     @app.get("/health/ready")
