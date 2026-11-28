@@ -53,8 +53,8 @@ export function Dashboard() {
     { name: 'Entregas por revisar', amount: submissions.data ? reviews.length : active ? null : undefined, detail: 'En la evaluación activa', icon: 'scan', color: 'amber' },
     { name: 'Hallazgos por validar', amount: diagnosisCounts, detail: 'En la evaluación activa', icon: 'magnifying-glass', color: 'purple' },
   ]
-  return <div className="stack page-stack">
-    <PageTitle title="Resumen del aula" detail="Evaluaciones, evidencias y seguimiento del aprendizaje."
+  return <div className="stack page-stack dashboard-page">
+    <PageTitle title="Resumen del aula"
       action={<ButtonLink to="/evaluaciones/nueva" icon="plus">Nueva evaluación</ButtonLink>} />
     <ErrorBox error={courses.error ?? assessments.error ?? submissions.error ?? diagnosis.error} />
     <section className="dashboard-hero" aria-label="Evaluación activa">
@@ -63,14 +63,12 @@ export function Dashboard() {
         <span className="hero-label"><Icon name="target" /> Evaluación activa</span>
         <h2>{active?.title ?? 'Organiza tu próxima evaluación'}</h2>
         <p>{active ? [active.topic, active.level].join(' · ') : 'Configura preguntas y rúbricas para empezar a recoger evidencias.'}</p>
+      </div>
+      <div className="hero-right">
+        <CourseSelect courses={courseList} value={selected?.id ?? ''} onChange={setClassId} />
         {active ? <ButtonLink to={examPath(active.id, active.status === 'published' ? 'entregas' : 'configuracion')}
           variant="light" icon="clipboard-text">Abrir evaluación</ButtonLink> :
           <ButtonLink to="/evaluaciones" variant="light" icon="clipboard-text">Ver evaluaciones</ButtonLink>}
-      </div>
-      <div className="hero-course">
-        <Field label="Curso">
-          <CourseSelect courses={courseList} value={selected?.id ?? ''} onChange={setClassId} />
-        </Field>
       </div>
     </section>
     <div className="metrics-grid">
@@ -88,7 +86,7 @@ export function Dashboard() {
         </div>
       </section>)}
     </div>
-    <section className="surface">
+    <section className="surface dashboard-activity">
       <div className="compact-toolbar">
         <div className="segmented" role="tablist" aria-label="Actividad del curso">
           <button type="button" role="tab" aria-selected={tab === 'recent'} aria-pressed={tab === 'recent'} onClick={() => setTab('recent')}>

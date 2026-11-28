@@ -820,8 +820,23 @@ export function Assistant() {
 export function FloatingAssistant() {
   const { pathname } = useLocation()
   const [open, setOpen] = useState(false)
+  const [hidden, setHidden] = useState(false)
 
   if (pathname === '/asistente') return null
+
+  if (hidden) {
+    return (
+      <button
+        type="button"
+        className="fab-assistant-restore"
+        aria-label="Mostrar asistente FALLARAÍZ"
+        title="Mostrar asistente FALLARAÍZ"
+        onClick={() => setHidden(false)}
+      >
+        <Icon name="tree-structure" />
+      </button>
+    )
+  }
 
   return (
     <>
@@ -830,16 +845,30 @@ export function FloatingAssistant() {
           <AssistantChat compact onClose={() => setOpen(false)} />
         </section>
       )}
-      <button
-        type="button"
-        className="fab-assistant"
-        aria-label={open ? 'Cerrar asistente FALLARAÍZ' : 'Abrir asistente FALLARAÍZ'}
-        aria-expanded={open}
-        title="Asistente FALLARAÍZ"
-        onClick={() => setOpen(prev => !prev)}
-      >
-        <Icon name={open ? 'x' : 'tree-structure'} />
-      </button>
+      <div className="fab-assistant-wrap">
+        {!open && (
+          <button
+            type="button"
+            className="fab-hide-btn"
+            aria-label="Ocultar asistente"
+            title="Ocultar asistente"
+            onClick={() => setHidden(true)}
+          >
+            <Icon name="eye-slash" />
+            <span>Ocultar</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="fab-assistant"
+          aria-label={open ? 'Cerrar asistente FALLARAÍZ' : 'Abrir asistente FALLARAÍZ'}
+          aria-expanded={open}
+          title="Asistente FALLARAÍZ"
+          onClick={() => setOpen(prev => !prev)}
+        >
+          <Icon name={open ? 'x' : 'tree-structure'} />
+        </button>
+      </div>
     </>
   )
 }

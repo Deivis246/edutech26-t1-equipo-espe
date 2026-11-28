@@ -81,16 +81,13 @@ function StudentDetailPanel({
   const [detailTab, setDetailTab] = useState<DetailTab>('skills')
 
   return (
-    <section className="surface padded stack">
+    <section className="surface padded stack student-detail-card">
       <div className="row-between">
-        <div>
-          <div className="actions">
-            <h2>{student.display_name}</h2>
-            <Badge status={student.active ? 'active' : 'inactive'} />
-          </div>
-          <p className="muted">Avance individual, evidencias y grupos de refuerzo asignados.</p>
-        </div>
         <div className="actions">
+          <h2>{student.display_name}</h2>
+          <Badge status={student.active ? 'active' : 'inactive'} />
+        </div>
+        <div className="actions actions-nowrap">
           <button type="button" className="button button-secondary" onClick={() => onEdit(student)}>
             <Icon name="pencil-simple" />Editar
           </button>
@@ -123,7 +120,7 @@ function StudentDetailPanel({
       <ErrorBox error={overview.error} />
 
       {overview.data && (
-        <div className="stack">
+        <div className="stack student-detail-body">
           <div className="student-kpis">
             <div className="question-card">
               <small className="muted">Promedio general</small>
@@ -272,7 +269,7 @@ function StudentDetailPanel({
               !overview.data.findings.length ? (
                 <p className="muted">Sin hallazgos registrados para este estudiante.</p>
               ) : (
-                <div className="cards-grid">
+                <div className="findings-grid">
                   {overview.data.findings.map(finding => (
                     <article className="question-card stack" key={finding.id}>
                       <div className="row-between">
@@ -282,8 +279,10 @@ function StudentDetailPanel({
                         </div>
                         <Badge status={finding.status} />
                       </div>
-                      <p>{finding.observed_issue}</p>
-                      <blockquote className="evidence-text">{finding.step}</blockquote>
+                      <div className="finding-body">
+                        <p>{finding.observed_issue}</p>
+                        <blockquote className="evidence-text">{finding.step}</blockquote>
+                      </div>
                     </article>
                   ))}
                 </div>
@@ -429,10 +428,9 @@ export function Students() {
   }
 
   return (
-    <div className="stack page-stack">
+    <div className="stack page-stack students-page">
       <PageTitle
         title="Estudiantes y grupos"
-        detail="Nómina del curso, avance individual y grupos por deficiencia."
         action={
           tab === 'roster' && currentCourseId ? (
             <button
@@ -593,12 +591,12 @@ export function Students() {
           </section>
         ) : (
           <div className="students-layout">
-            <section className="surface">
+            <section className="surface students-roster-card">
               <SectionTitle
                 title="Nómina del curso"
                 detail={`${filteredStudents.length} estudiante(s)`}
               />
-              <ul className="student-list viewport-panel-scroll">
+              <ul className="student-list">
                 {filteredStudents.map(student => (
                   <li key={student.id}>
                     <button
@@ -652,7 +650,7 @@ export function Students() {
           />
         </section>
       ) : (
-        <div className="cards-grid viewport-panel-scroll">
+        <div className="cards-grid students-groups-grid">
           {groups.data.map(group => (
             <article className="surface padded stack" key={group.id}>
               <div className="row-between">
