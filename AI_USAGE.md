@@ -17,15 +17,17 @@ En **FALLARAÍZ**, la Inteligencia Artificial se utiliza en dos planos diferenci
 
 ## 2. Uso de IA dentro del producto
 
-1. **Reconocimiento de escritura (OCR / Visión multimodal):**
-   * Extrae respuestas manuscritas por pregunta desde imágenes/PDF cargados con plantilla numerada.
-   * **Regla de seguridad:** Si la confianza de lectura es baja o faltan respuestas, **no se inventa texto ni se asigna cero automáticamente**; n8n enruta la prueba a estado **`needs_review`** para revisión docente junto a la imagen original.
+1. **Reconocimiento de escritura (OCR local + Visión multimodal + normalización HME100K):**
+   * Extrae respuestas manuscritas por pregunta desde imágenes/PDF cargados con plantilla numerada (incluyendo marcadores `1.`, `1)`, `(1)` y `①`–`⑩`).
+   * **Qué verifica y mejoras aplicadas:** Incorpora limpieza de notación LaTeX y patrones reales observados en el dataset **`SoyVitou/Latex-Math-HME100K`** (fracciones `\frac`, multiplicación/división, porcentajes, igualdades encadenadas, flechas de implicación, ecuaciones cuadráticas y múltiples raíces).
+   * **Qué pasa si falla / límites:** Si un proveedor de visión no está disponible o falla, el sistema conmuta al OCR local (`RapidOCR` + `PyPDFium2` con preprocesado de contraste para cuaderno cuadriculado). Si la confianza es inferior a `OCR_CONFIDENCE_THRESHOLD` (`0.75`), faltan respuestas o la expresión final no es interpretable, **no se inventa texto ni se asigna cero automáticamente**: la pregunta se marca en estado **`needs_review`** (orquestado también por n8n) para revisión docente junto al archivo original.
 2. **Calificación asistida (Reglas + SymPy):**
-   * Las expresiones matemáticas compatibles se validan de forma determinista con **SymPy** junto a la rúbrica configurada por el docente (permitiendo crédito parcial). No se depende de SymPy para comprensión pedagógica.
-3. **Diagnóstico de errores y agrupación:**
-   * Con `GEMINI_API_KEY` configurada, Gemini Developer API analiza las respuestas usando habilidades y prerrequisitos del catálogo; debe citar un paso literal. FastAPI valida que el concepto y la evidencia pertenezcan al catálogo y a la transcripción. El OCR permanece local con `DEMO_MOCK_AI=true`.
-   * Los estudiantes con la misma dificultad respaldada se agrupan automáticamente como propuesta. El docente puede editar integrantes y aprobarla. Sin `GEMINI_API_KEY` solo se producen reglas heurísticas.
-   * La cuota gratuita de Google AI Studio indica que el contenido puede usarse para mejorar sus productos. El diagnóstico no envía nombres ni identificadores de estudiantes, pero sí enunciados y procedimientos; para datos reales se requiere autorización institucional y de los participantes.
+   * Las expresiones matemáticas compatibles (lineales, cuadráticas hasta grado 4, fracciones, polinomios y conjuntos de raíces) se validan de forma determinista con **SymPy** junto a la rúbrica configurada por el docente (permitiendo crédito parcial). No se depende de un LLM para calcular puntajes.
+3. **Diagnóstico de errores, agrupación y cola multi-IA con fallback:**
+   * En diagnóstico pedagógico y en el asistente docente RAG con síntesis de voz (`edge-tts` / `gTTS`), el sistema utiliza una **cola configurable de proveedores (`AI_TEXT_CHAIN`: `gemini → xai → groq → openrouter → openai`)** con *cooldown* automático ante límites `429` o fallos `5xx` para evitar puntos únicos de falla.
+   * La IA debe proponer `concept_id` válidos y citar un `step` literal existente en la respuesta del estudiante. FastAPI rechaza y descarta cualquier propuesta con conceptos o evidencias inventadas. Si todas las APIs fallan o no hay claves configuradas, el backend degrada de forma segura a reglas heurísticas sobre el catálogo sin detener la calificación ni inventar hipótesis.
+   * Los estudiantes con la misma dificultad respaldada se agrupan automáticamente como propuesta (`proposed`), permitiendo al docente editar integrantes antes de aprobar.
+   * La cuota gratuita de Google AI Studio indica que el contenido puede usarse para mejorar sus productos. El diagnóstico no envía nombres ni identificadores reales de estudiantes, sino enunciados y pasos anónimos; para datos reales se requiere autorización institucional y de los participantes.
 4. **Recomendaciones:**
    * Las actividades se generan en formato JSON restringido a partir de un catálogo permitido y se guardan en estado **`proposed`**, requiriendo aprobación explícita del docente.
 

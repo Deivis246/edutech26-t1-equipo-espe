@@ -24,13 +24,19 @@ Después de calificar una prueba, al docente le resulta difícil identificar con
 ## Evidencia
 
 ### 1. Evidencia institucional y académica que sustenta el problema y enfoque
-* **Carga docente y diversidad en el aula:** *OECD (2025), Results from TALIS 2024: The Demands of Teaching* y *OECD (2023), Digital Education Outlook* documentan las demandas de tiempo docente y la necesidad de herramientas digitales que apoyen la labor pedagógica.
+* **Carga docente y demandas del aula:** *OECD (2025), Results from TALIS 2024: The Demands of Teaching* ([fuente](https://www.oecd.org/en/publications/results-from-talis-2024_90df6235-en/full-report/the-demands-of-teaching_0e941e2f.html)) y *OECD (2023), Digital Education Outlook* documentan la sobrecarga operativa del profesorado y la necesidad de herramientas digitales de apoyo pedagógico.
+* **Problemática educativa y diagnóstico en el contexto hispanohablante:** Los estudios de *Dialnet* ([código 10876459](https://dialnet.unirioja.es/servlet/articulo?codigo=10876459)) y *CICIAP · Ideas & Voces* ([artículo 237](https://ciciap.org/ideasvoces/index.php/BCIV/article/view/237)) respaldan la necesidad de detectar brechas de aprendizaje a tiempo y acompañar la retroalimentación formativa sin saturar al docente.
 * **Análisis de respuestas abiertas y patrones de error:** *Michalenko et al. (2017), Data-Mining Textual Responses to Uncover Misconception Patterns* demuestra la viabilidad técnica de detectar patrones de errores conceptuales en respuestas abiertas.
 * **Supervisión humana y uso responsable de IA:** *UNESCO (2023), Guidance for Generative AI in Education and Research* respalda nuestro diseño *human-in-the-loop*: la IA apoya el reconocimiento, calificación y diagnóstico, pero el docente siempre valida casos dudosos y aprueba recomendaciones.
 
 *(Nota metodológica: estas fuentes sustentan el problema y el enfoque; no afirman validación empírica previa de FALLARAÍZ).*
 
-### 2. Evidencia observable dentro del producto
+### 2. Qué NO resuelve este MVP (alcance acotado)
+* **No sustituye el juicio pedagógico ni el sistema oficial de notas:** todas las lecturas dudosas (`needs_review`), hallazgos y grupos de refuerzo quedan sujetos a aprobación o edición docente.
+* **No evalúa ensayos abiertos extensos ni asignaturas ajenas a notación matemática/numérica en esta etapa:** está optimizado para ejercicios de Matemáticas de secundaria con procedimiento paso a paso, ecuaciones lineales/cuadráticas, fracciones y expresiones algebraicas.
+* **No realiza diagnóstico psicológico ni etiquetado definitivo del estudiante:** solo describe posibles dificultades observables respaldadas en pasos literales de la entrega.
+
+### 3. Evidencia observable dentro del producto
 * Cada puntaje y error sugerido muestra la **transcripción reconocida**, la **evidencia textual/paso** que lo sustenta, la **habilidad asociada** y el **nivel de confianza**.
 * **Calificación automática y revisión excepcional.** Una respuesta legible y comparable recibe la nota de su rúbrica, sea correcta o incorrecta. Solo se pide revisión si falta una lectura fiable, no está claro a qué pregunta corresponde el texto o la respuesta final no se puede interpretar para asignar los puntos. La entrega muestra el motivo junto al archivo y conserva las notas de las demás respuestas.
 * **Sin sobrediagnóstico ni causalidad forzada:** se describe *"posible dificultad observada"* y la comparativa antes/después muestra cambios descriptivos verificando que las habilidades comparadas sean equivalentes.
@@ -61,13 +67,23 @@ Ver [arquitectura](docs/ARCHITECTURE.md) y [contratos de la API](docs/API_CONTRA
 
 | Componente | Tecnología |
 | :--- | :--- |
-| Frontend | React + TypeScript + Vite |
+| Frontend | React + TypeScript + Vite (diseño institucional Eight Academy) |
 | Backend API | Python + FastAPI (único backend) |
-| Motor matemático | Python + SymPy (para ejercicios matemáticos compatibles) |
-| IA / Visión | Proveedor multimodal / OCR (con adaptador de respaldo para demo) |
+| Motor matemático | Python + SymPy (lineales, cuadráticas, fracciones, equivalencias y LaTeX/HME100K) |
+| OCR / Visión | RapidOCR + PyPDFium2 en local y proveedor multimodal con fallback |
+| IA generativa y asistente | Cola multi-IA (`Gemini → xAI → Groq → OpenRouter → OpenAI`) + asistente RAG con voz (`edge-tts` / `gTTS`) |
 | Automatización | n8n (`n8n/process_submission.json`, `n8n/generate_recommendations.json`) |
-| Base de datos | PostgreSQL (Neon serverless / local) |
-| Almacenamiento de archivos | Carpeta local controlada |
+| Base de datos | PostgreSQL (local en Docker / Neon serverless) |
+| Almacenamiento de archivos | Disco local controlado (`uploads/`) o Vercel Blob privado |
+
+---
+
+## Viabilidad e impacto en la institución educativa
+
+* **Quién la usa:** Docentes de Matemáticas (registro rápido de pruebas en hoja, validación de casos `needs_review`, gestión de grupos de refuerzo y seguimiento longitudinal) y coordinación académica (visibilidad por curso y evolución entre diagnóstico inicial y reevaluación).
+* **Quién la sostiene / adopta:** La institución educativa (por ejemplo, **Eight Academy** u otra unidad educativa de secundaria) sobre infraestructura web estándar, sin exigir hardware especializado a los estudiantes porque las entregas pueden subirse como fotos o PDF desde la cámara o computador del docente.
+* **Costo aproximado operativo:** Para un piloto institucional (1 a 3 cursos), el despliegue en Vercel + Neon Postgres + Vercel Blob y cuota Free/baja de Gemini Developer API / OCR local mantiene costos cercanos a **\$0–\$25 USD/mes** dependiendo del volumen de llamadas a modelos externos (el OCR local con `RapidOCR` y la calificación matemática con `SymPy` no tienen costo por token).
+* **Siguiente paso concreto:** Ejecutar un piloto controlado de 2 semanas en 1 curso real de secundaria (con consentimiento informado e identidades seudonimizadas) midiendo tiempo de corrección ahorrado por evaluación y tasa de coincidencia entre calificación asistida y revisión docente.
 
 ---
 
@@ -92,7 +108,7 @@ Ver [arquitectura](docs/ARCHITECTURE.md) y [contratos de la API](docs/API_CONTRA
     └── README.md
 ```
 
-*(División para 2 integrantes: Persona 1 en `/frontend`; Persona 2 en `/backend`, `/database` y `/n8n`).*
+*(Equipo de 3 integrantes en desarrollo colaborativo distribuido: `Deivis246`, `Christian-Davidd` y `saoricoder` entre `/frontend`, `/backend`, `/database`, `/n8n` y casos de prueba en `/docs/test_demo`).*
 
 ---
 

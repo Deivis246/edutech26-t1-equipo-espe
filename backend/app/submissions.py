@@ -2,7 +2,7 @@ from datetime import timezone
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -15,7 +15,7 @@ from .grading import ENGINE_VERSION, Grade, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Question, Student, Submission, now
 from .processing import STALE_AFTER, apply_grade, dispatch_submission, grade_file_answer, index_file_answers, process_submission
 from .schemas import AnalysisReview, AnalysisView, SubmissionAnalysis, SubmissionInput, SubmissionView
-from .storage import save_upload
+from .storage import delete_upload, is_remote_ref, local_upload_path, read_upload_bytes, store_upload
 
 
 router = APIRouter(tags=["entregas"])
@@ -41,22 +41,20 @@ def register(db, settings, assessment_id, student_id, answers=None, upload: Uplo
                       source="file" if upload else "typed",
                       typed_answers=[value.model_dump(mode="json") for value in (answers or [])])
     db.add(item)
-    path = None
+    stored_ref = None
     try:
         db.flush()
         if upload:
-            path = save_upload(settings.local_upload_dir, item.id, upload, settings.max_upload_mb)
-            item.file_ref, item.file_mime = path.name, upload.content_type
+            stored_ref, item.file_mime = store_upload(settings, item.id, upload)
+            item.file_ref = stored_ref
         db.commit()
     except IntegrityError:
         db.rollback()
-        if path:
-            path.unlink(missing_ok=True)
+        delete_upload(settings, stored_ref)
         raise HTTPException(409, "Ya existe una entrega para este estudiante y evaluación.") from None
     except Exception:
         db.rollback()
-        if path:
-            path.unlink(missing_ok=True)
+        delete_upload(settings, stored_ref)
         raise
     return item
 
@@ -101,7 +99,10 @@ async def create_submission(request: Request, db: DB, settings: Config, tasks: B
     else:
         raise HTTPException(415, "Usa application/json o multipart/form-data.")
     if item.source == "typed":
-        tasks.add_task(dispatch_submission, settings, item.id, item.attempt_id)
+        if settings.use_sync_tasks and not settings.n8n_webhook_url:
+            await run_in_threadpool(dispatch_submission, settings, item.id, item.attempt_id)
+        else:
+            tasks.add_task(dispatch_submission, settings, item.id, item.attempt_id)
     return submission_view(item)
 
 
@@ -142,12 +143,7 @@ def delete_submission(id: UUID, db: DB, settings: Config):
     if item.processing_status == "processing":
         raise HTTPException(409, "Espera a que termine la calificación antes de borrar esta entrega.")
     assessment_id = item.assessment_id
-    path = None
-    if item.file_ref:
-        root = settings.local_upload_dir.resolve()
-        candidate = (root / item.file_ref).resolve()
-        if candidate.parent == root:
-            path = candidate
+    file_ref = item.file_ref
     analysis_ids = list(db.scalars(select(Analysis.id).where(Analysis.submission_id == id)))
     if analysis_ids:
         db.execute(delete(Finding).where(Finding.analysis_id.in_(analysis_ids)))
@@ -157,8 +153,7 @@ def delete_submission(id: UUID, db: DB, settings: Config):
     from .diagnosis import sync_groups
     sync_groups(db, assessment_id)
     db.commit()
-    if path:
-        path.unlink(missing_ok=True)
+    delete_upload(settings, file_ref)
 
 
 @router.post("/assessments/{id}/grade", status_code=202)
@@ -179,7 +174,10 @@ def grade_submissions(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks
         raise HTTPException(409, "No hay archivos pendientes para mandar a calificar.")
     db.commit()
     for submission_id, attempt_id, regrade in queued:
-        tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=regrade)
+        if settings.use_sync_tasks and not settings.n8n_webhook_url:
+            process_submission(settings, submission_id, attempt_id, regrade=regrade)
+        else:
+            tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=regrade)
     return {"queued": len(queued)}
 
 
@@ -206,20 +204,27 @@ def regrade_submissions(id: UUID, db: DB, settings: Config, tasks: BackgroundTas
         raise HTTPException(409, "No hay entregas anteriores que necesiten recalificación.")
     db.commit()
     for submission_id, attempt_id in queued:
-        tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=True)
+        if settings.use_sync_tasks and not settings.n8n_webhook_url:
+            process_submission(settings, submission_id, attempt_id, regrade=True)
+        else:
+            tasks.add_task(process_submission, settings, submission_id, attempt_id, regrade=True)
     return {"queued": len(queued)}
 
 
-@router.get("/submissions/{id}/file", response_class=FileResponse)
+@router.get("/submissions/{id}/file")
 def original_file(id: UUID, db: DB, settings: Config):
     item = get_or_404(db, Submission, id)
-    path = settings.local_upload_dir / item.file_ref if item.file_ref else None
-    if not path or not path.is_file():
+    if not item.file_ref:
+        raise HTTPException(404, "Esta entrega no tiene un archivo disponible.")
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"}
+    if is_remote_ref(item.file_ref):
+        content = read_upload_bytes(settings, item.file_ref)
+        return Response(content=content, media_type=item.file_mime or "application/octet-stream", headers=headers)
+    path = settings.local_upload_dir / item.file_ref
+    if not path.is_file():
         raise HTTPException(404, "Esta entrega no tiene un archivo disponible.")
     return FileResponse(path, media_type=item.file_mime, filename=path.name,
-                        content_disposition_type="inline",
-                        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
-                                 "Content-Security-Policy": "sandbox"})
+                        content_disposition_type="inline", headers=headers)
 
 
 @router.post("/submissions/{id}/transcribe")
@@ -233,8 +238,8 @@ def transcribe_missing(id: UUID, db: DB, settings: Config):
     configuration_version = assessment.configuration_version
     questions = {question.id: question for question in questions_for(db, assessment.id)}
     try:
-        extracted = provider.extract(settings, settings.local_upload_dir / item.file_ref,
-                                     item.file_mime, list(questions.values()))
+        with local_upload_path(settings, item.file_ref) as file_path:
+            extracted = provider.extract(settings, file_path, item.file_mime, list(questions.values()))
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(422, "No se pudo leer el archivo original. Puedes completar la revisión manualmente.") from exc
     available = index_file_answers(extracted, questions)
@@ -278,7 +283,13 @@ def retry(id: UUID, db: DB, settings: Config, tasks: BackgroundTasks):
     item.processing_status, item.failure = "pending", None
     db.commit()
     processor = process_submission if item.source == "file" else dispatch_submission
-    if item.source == "file" and item.graded_version > 0:
+    regrade_flag = item.source == "file" and item.graded_version > 0
+    if settings.use_sync_tasks and not settings.n8n_webhook_url:
+        if regrade_flag:
+            processor(settings, item.id, item.attempt_id, regrade=True)
+        else:
+            processor(settings, item.id, item.attempt_id)
+    elif regrade_flag:
         tasks.add_task(processor, settings, item.id, item.attempt_id, regrade=True)
     else:
         tasks.add_task(processor, settings, item.id, item.attempt_id)

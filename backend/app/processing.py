@@ -12,6 +12,7 @@ from .findings import extra_candidates, replace_findings
 from .grading import ENGINE_VERSION, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Submission, now
 from .schemas import TypedAnswer
+from .storage import local_upload_path
 
 
 logger = logging.getLogger(__name__)
@@ -95,8 +96,8 @@ def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regra
                 parsed = [TypedAnswer.model_validate(value) for value in item.typed_answers]
                 answers = {value.question_id: value for value in parsed}
             else:
-                extracted = provider.extract(settings, settings.local_upload_dir / item.file_ref,
-                                             item.file_mime, questions)
+                with local_upload_path(settings, item.file_ref) as file_path:
+                    extracted = provider.extract(settings, file_path, item.file_mime, questions)
                 answers = index_file_answers(extracted, expected_ids)
             ready = []
             for question in questions:

@@ -211,14 +211,16 @@ def request_recommendations(id: UUID, db: DB, settings: Config, tasks: Backgroun
     get_or_404(db, Assessment, id)
     if not db.scalar(select(Group.id).where(Group.assessment_id == id, Group.status == "approved").limit(1)):
         raise HTTPException(409, "Aprueba al menos un grupo antes de solicitar actividades.")
-    if not settings.n8n_webhook_url:
-        tasks.add_task(generate_recommendations, settings, id)
-    else:
+    if settings.n8n_webhook_url:
         try:
             n8n_dispatch(settings, "generate-recommendations", {"assessment_id": str(id)})
         except httpx.HTTPError as exc:
             logger.warning("No se pudieron solicitar recomendaciones a n8n (%s)", type(exc).__name__)
             raise HTTPException(502, "No se pudo iniciar el workflow de recomendaciones.") from None
+    elif settings.use_sync_tasks:
+        generate_recommendations(settings, id)
+    else:
+        tasks.add_task(generate_recommendations, settings, id)
     return {"assessment_id": id, "status": "pending"}
 
 

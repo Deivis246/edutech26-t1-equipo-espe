@@ -113,6 +113,9 @@ def transcribe_photo(file, mime):
     return "\n".join(rendered_line(parts) for parts in read_lines(image)).strip()
 
 
+_CIRCLED_NUMBERS = dict(zip("①②③④⑤⑥⑦⑧⑨⑩", range(1, 11)))
+
+
 def extract(path, mime, questions):
     numbers = {q.position: q.id for q in questions}
     current = next(iter(numbers)) if len(numbers) == 1 else None
@@ -123,18 +126,19 @@ def extract(path, mime, questions):
         for parts in read_lines(image):
             left, first, _ = parts[0]
             line = rendered_line(parts)
-            marker = re.match(r"^\s*(\d{1,2})\s*(?:[)）：:]|\.(?!\d))\s*(.*)$", line)
+            marker = re.match(r"^\s*(?:\(\s*(\d{1,2})\s*\)|([①②③④⑤⑥⑦⑧⑨⑩])|(\d{1,2})\s*(?:[)）：:]|\.(?!\d)))\s*(.*)$", line)
             inferred = False
             # A bare left-hand number next to text can be a misread question label.
             if len(numbers) > 1 and not marker and len(parts) > 1 and first.isdigit() and left < image.width * .14:
-                marker = re.match(r"^(\d{1,2})\s+(.+)$", line)
+                marker = re.match(r"^()()(\d{1,2})\s+(.+)$", line)
                 inferred = marker is not None
-            if marker and int(marker[1]) in numbers:
-                current = int(marker[1])
+            num = int(marker[1] or marker[3]) if (marker and (marker[1] or marker[3])) else (_CIRCLED_NUMBERS[marker[2]] if (marker and marker[2]) else None)
+            if num is not None and num in numbers:
+                current = num
                 if inferred or current in seen_markers:
                     uncertain.add(current)
                 seen_markers.add(current)
-                line = marker[2]
+                line = marker[4]
             if current in numbers and line.strip():
                 blocks[current].append((line.strip(), min(score for _, _, score in parts)))
     answers = []

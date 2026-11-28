@@ -1,4 +1,5 @@
 import ast
+import math
 import re
 from dataclasses import dataclass
 
@@ -9,13 +10,46 @@ from .models import Question
 from .schemas import Criterion, CriterionResult, Rubric
 
 
-ENGINE_VERSION = "1.5.2"
+ENGINE_VERSION = "1.6.0"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
 TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9", "（": "(", "）": ")", "ｘ": "x", "Ｘ": "x", "＋": "+", "－": "-", "＊": "*"})
 MATH_ERRORS = (ValueError, SyntaxError, TypeError, PolynomialError, RecursionError)
 FINAL_LABEL = re.compile(r"^(?:respuesta(?:\s+final)?|resultado|rpta\.?)\s*[:：=]\s*", re.IGNORECASE)
 UNREADABLE_FINAL = "No se pudo interpretar la respuesta final. Revisa los símbolos o asigna un puntaje manual."
+IMPLICATION_ARROWS = re.compile(r"\s*(?:\\Rightarrow|\\implies|=>|⇒|→|(?<!-)->)\s*")
+SOLUTION_SPLIT = re.compile(r"(?:[,;\n]|\s+(?:o|y)\s+)+", re.IGNORECASE)
+SUBSCRIPT_X = re.compile(r"\bx\s*(?:_\s*\{?\s*\d+\s*\}?|[₀-₉]+)", re.IGNORECASE)
+SINGLE_SOLUTION_LINE = re.compile(r"^\s*x\s*(?:_\s*\{?\s*\d+\s*\}?|[₀-₉]+)?\s*=\s*.+$", re.IGNORECASE)
+
+
+def latex_to_plain_math(text: str) -> str:
+    """Convierte notación LaTeX frecuente (como HME100K) a matemática plana comparable."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\\textcircled\s*\{\s*\d+\s*\}", "", cleaned)
+    cleaned = re.sub(r"\\(?:because|therefore)\b", "", cleaned)
+    cleaned = re.sub(r"\\(?:left|right|quad|qquad)\b|\\[,;:!]", " ", cleaned)
+    cleaned = cleaned.replace(r"\(", "").replace(r"\)", "").replace(r"\[", "").replace(r"\]", "").replace("$", "")
+    cleaned = re.sub(r"\\(?:text|mathrm|mathbf|mathit|operatorname|boxed)\s*\{([^{}]*)\}", r"\1", cleaned)
+    cleaned = re.sub(r"\\(?:times|cdot)\b", "*", cleaned)
+    cleaned = re.sub(r"\\div\b", "/", cleaned)
+    cleaned = re.sub(r"\\pm\b", "±", cleaned)
+    cleaned = re.sub(r"\\?%", "/100", cleaned)
+    for _ in range(6):
+        updated = re.sub(r"\\(?:d|t)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"((\1)/(\2))", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = re.sub(
+        r"\\sqrt\s*\{\s*(\d+)\s*\}",
+        lambda match: str(math.isqrt(int(match[1]))) if math.isqrt(int(match[1])) ** 2 == int(match[1]) else match[0],
+        cleaned,
+    )
+    cleaned = re.sub(r"\s*\^\s*\{\s*([0-6])\s*\}", r"^\1", cleaned)
+    cleaned = re.sub(r"\s*\^\s*\{([^{}]+)\}", lambda match: f"^({match[1].strip()})", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def term(node: ast.expr):
@@ -89,12 +123,50 @@ def canonical(line: str, *, allow_false_equality: bool = False):
         difference = left - right
         if difference.degree() == 1:
             return "linear", difference.monic()
+        if 2 <= difference.degree() <= 4:
+            return "polynomial_eq", difference.monic()
         if left.is_ground and right.is_ground:
             if difference.is_zero:
                 return "expression", right
             if allow_false_equality:
                 return "false_equality", difference
     raise ValueError("Igualdad no compatible.")
+
+
+def _polynomial_rational_roots(poly_diff: Poly) -> set[Rational] | None:
+    ground = poly_diff.ground_roots()
+    if sum(ground.values()) == poly_diff.degree() and ground:
+        return {Rational(root) for root in ground}
+    return None
+
+
+def extract_solution_set(text: str) -> set[Rational] | None:
+    cleaned = SUBSCRIPT_X.sub("x", latex_to_plain_math(FINAL_LABEL.sub("", text)))
+    pm_match = re.fullmatch(r"(?:x\s*=\s*)?(?:±|\+\s*-|\+-\s*)(.+)", cleaned, flags=re.IGNORECASE)
+    if pm_match:
+        try:
+            value = polynomial(pm_match[1])
+            if value.is_ground:
+                root = Rational(value.nth(0))
+                return {root, -root}
+        except MATH_ERRORS:
+            return None
+    if not SOLUTION_SPLIT.search(cleaned):
+        return None
+    parts = [part.strip() for part in SOLUTION_SPLIT.split(cleaned) if part.strip()]
+    if len(parts) < 2:
+        return None
+    roots: set[Rational] = set()
+    for part in parts:
+        rhs = re.sub(r"^x\s*=\s*", "", part, flags=re.IGNORECASE).strip()
+        try:
+            value = polynomial(rhs)
+        except MATH_ERRORS:
+            return None
+        if not value.is_ground:
+            return None
+        roots.add(Rational(value.nth(0)))
+    return roots or None
 
 
 def equivalent(candidate: str, reference: str) -> bool | None:
@@ -126,7 +198,7 @@ def final_match(question: Question, final: str) -> bool | None:
             return polynomial(candidate[1]).diff() == derivative
         except MATH_ERRORS:
             return None
-    if question.question_type == "numeric" and "=" in final:
+    if question.question_type in {"numeric", "expression"} and "=" in final and "=" not in reference:
         final = final.rsplit("=", 1)[1]
     if question.question_type == "modeling":
         try:
@@ -137,6 +209,32 @@ def final_match(question: Question, final: str) -> bool | None:
         if len(actual) != 2 or len(expected) != 2:
             return False if len(expected) == 2 and len(actual) == 1 else None
         return actual == expected or actual == expected[::-1]
+    if question.question_type == "equation":
+        cand_set = extract_solution_set(final)
+        ref_set = extract_solution_set(reference)
+        if cand_set is not None and ref_set is not None:
+            return cand_set == ref_set
+        if cand_set is not None:
+            try:
+                ref_kind, ref_poly = canonical(reference)
+            except MATH_ERRORS:
+                return None
+            if ref_kind in {"linear", "polynomial_eq"}:
+                ref_roots = _polynomial_rational_roots(ref_poly)
+                if ref_roots is not None:
+                    return cand_set == ref_roots
+        if ref_set is not None:
+            try:
+                cand_kind, cand_poly = canonical(final)
+            except MATH_ERRORS:
+                cand_kind = None
+                cand_poly = None
+            if cand_kind in {"linear", "polynomial_eq"} and cand_poly is not None:
+                cand_roots = _polynomial_rational_roots(cand_poly)
+                if cand_roots is not None:
+                    return cand_roots == ref_set
+        if cand_set is None and final.count("=") >= 2:
+            final = "=".join(final.rsplit("=", 2)[-2:])
     try:
         target_kind, target = canonical(reference)
         actual_kind, actual = canonical(final, allow_false_equality=True)
@@ -144,6 +242,8 @@ def final_match(question: Question, final: str) -> bool | None:
         return None
     if question.question_type == "equation" and target_kind == "linear" and actual_kind == "expression" and actual.is_ground:
         return target.eval(actual.nth(0)) == 0
+    if question.question_type == "equation" and target_kind == "polynomial_eq" and actual_kind == "expression" and actual.is_ground:
+        return False
     return actual_kind == target_kind and actual == target
 
 
@@ -172,7 +272,10 @@ def grading_lines(text: str, problem: str = "") -> list[str]:
 
 
 def repair_lines(text: str) -> list[str]:
-    steps = [line.strip() for line in text.splitlines() if line.strip()] if "\n" in text else lines(text)
+    expanded = IMPLICATION_ARROWS.sub("\n", text)
+    raw_steps = [line.strip() for line in expanded.splitlines() if line.strip()] if "\n" in expanded else lines(expanded)
+    steps = [latex_to_plain_math(line) for line in raw_steps]
+    steps = [line for line in steps if line]
     repaired = []
     for index, step in enumerate(steps):
         step = re.sub(r"([x)])\s*([0-6])(?=\s*(?:$|[+\-*/=)]))", r"\1^\2", step,
@@ -214,7 +317,8 @@ def compact_math(text: str) -> str:
 
 
 def normalize_math_notation(text: str) -> str:
-    compact = re.sub(r"\s+", "", text.translate(TRANSLATION)).casefold().replace("**", "^")
+    plain = latex_to_plain_math(text)
+    compact = re.sub(r"\s+", "", plain.translate(TRANSLATION)).casefold().replace("**", "^")
     # RapidOCR sometimes loses superscript positioning and returns x2 instead of x².
     return re.sub(r"([x)])([0-6])(?=$|[+\-*/=)])", r"\1^\2", compact)
 
@@ -253,6 +357,21 @@ def grade(question: Question, text: str, *, ambiguous: bool = False, review_reas
 
     final = steps[-1]
     matches = final_match(question, final)
+    if question.question_type == "equation" and matches is not True and len(steps) >= 2:
+        tail = []
+        for candidate_step in reversed(steps):
+            if SINGLE_SOLUTION_LINE.match(candidate_step):
+                tail.append(candidate_step)
+                if len(tail) == 4:
+                    break
+            else:
+                break
+        if len(tail) >= 2:
+            combined = ", ".join(reversed(tail))
+            combined_match = final_match(question, combined)
+            if combined_match is not None:
+                final = combined
+                matches = combined_match
     if rubric.answer_points is not None:
         return weighted_grade(question, rubric, steps, matches)
     criteria = []

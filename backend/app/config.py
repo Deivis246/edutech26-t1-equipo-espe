@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -13,6 +14,8 @@ class Settings(BaseSettings):
     database_url: str | None = None
     demo_api_token: SecretStr | None = None
     internal_api_token: SecretStr | None = None
+    blob_read_write_token: SecretStr | None = None
+    sync_background_tasks: bool = False
     local_upload_dir: Path = Path("uploads")
     max_upload_mb: int = Field(default=10, gt=0, le=25)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -43,6 +46,14 @@ class Settings(BaseSettings):
             or self.openrouter_api_key
             or self.ai_api_key
         )
+
+    @property
+    def use_blob_storage(self) -> bool:
+        return bool(self.blob_read_write_token)
+
+    @property
+    def use_sync_tasks(self) -> bool:
+        return self.sync_background_tasks or bool(os.getenv("VERCEL"))
 
     @model_validator(mode="after")
     def check_connections(self):

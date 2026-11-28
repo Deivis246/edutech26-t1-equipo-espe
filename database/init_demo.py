@@ -67,19 +67,23 @@ QUESTIONS = [
 ]
 
 
-def seed(session):
+def seed_concepts(session):
     for concept_id, name, description, activity, errors in CONCEPTS:
         if not session.get(Concept, concept_id):
             session.add(Concept(id=concept_id, name=name, description=description,
                                 activity=activity, observable_errors=errors))
+    session.flush()
+    for target, prerequisite in RELATIONS:
+        if not session.get(ConceptRelation, (target, prerequisite)):
+            session.add(ConceptRelation(target_id=target, prerequisite_id=prerequisite))
+
+
+def seed(session):
+    seed_concepts(session)
     if not session.get(Course, COURSE_ID):
         session.add(Course(id=COURSE_ID, name="Matemáticas de secundaria · Demo",
                            subject="Matemáticas", teacher_id="docente-demo"))
     session.flush()
-
-    for target, prerequisite in RELATIONS:
-        if not session.get(ConceptRelation, (target, prerequisite)):
-            session.add(ConceptRelation(target_id=target, prerequisite_id=prerequisite))
     for index, names in enumerate(DEMO_STUDENTS, 1):
         student_id = f"est-{index:02d}"
         if not session.get(Student, student_id):
@@ -129,6 +133,9 @@ def main():
         session.connection().exec_driver_sql(
             "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS graded_version INTEGER NOT NULL DEFAULT 0"
         )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE submissions ALTER COLUMN file_ref TYPE VARCHAR(500)"
+        )
         for column in ("nombre1", "nombre2", "apellido1", "apellido2"):
             session.connection().exec_driver_sql(
                 f"ALTER TABLE students ADD COLUMN IF NOT EXISTS {column} VARCHAR(60) NOT NULL DEFAULT ''"
@@ -151,6 +158,7 @@ def main():
             "FROM assessments WHERE submissions.assessment_id = assessments.id "
             "AND submissions.processing_status IN ('completed', 'needs_review') AND submissions.graded_version = 0"
         )
+        seed_concepts(session)
         if args.seed:
             baseline, followup = seed(session)
             print(f"Evaluación inicial: {baseline}\nReevaluación: {followup}")

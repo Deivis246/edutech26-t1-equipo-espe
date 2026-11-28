@@ -102,7 +102,7 @@ class Submission(Base):
     assessment_id: Mapped[UUID] = mapped_column(ForeignKey("assessments.id"), index=True)
     student_id: Mapped[str] = mapped_column(ForeignKey("students.id"))
     source: Mapped[str] = mapped_column(String(20))
-    file_ref: Mapped[str | None] = mapped_column(String(100))
+    file_ref: Mapped[str | None] = mapped_column(String(500))
     file_mime: Mapped[str | None] = mapped_column(String(30))
     typed_answers: Mapped[list] = mapped_column(JSON, default=list)
     processing_status: Mapped[str] = mapped_column(String(20), default="pending")

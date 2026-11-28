@@ -31,6 +31,17 @@ class OCRTests(TestCase):
         self.assertEqual([answer.question_id for answer in answers], [q.id for q in questions])
         self.assertEqual([answer.text for answer in answers], ["20\n24", "30\n35.0"])
 
+    def test_accepts_parenthesized_and_circled_exercise_markers_like_hme100k(self):
+        questions = [SimpleNamespace(id=uuid4(), position=i) for i in (1, 2)]
+        page = SimpleNamespace(width=1000)
+        rows_circled = [[(70, line, 0.95)] for line in ("(1) 2x = 6", "x = 3", "② 5/6")]
+        with patch("backend.app.local_ocr.pages", return_value=[page]), patch(
+            "backend.app.local_ocr.read_lines", return_value=rows_circled
+        ):
+            answers = extract(None, "image/png", questions).answers
+        self.assertEqual([answer.question_id for answer in answers], [q.id for q in questions])
+        self.assertEqual([answer.text for answer in answers], ["2x = 6\nx = 3", "5/6"])
+
 
 class MathTests(TestCase):
     def test_exact_equivalence_and_bounded_input(self):
@@ -79,6 +90,27 @@ class MathTests(TestCase):
                             max_score=2, rubric={})
         self.assertEqual(grade(question, "11 = 3 + 2x").score, 2)
         self.assertEqual(grade(question, "x = 4").score, 0)
+
+    def test_hme100k_latex_chained_equalities_and_quadratics(self):
+        self.assertIs(equivalent(r"1 0 \times ( x + 5 )", "10x + 50"), True)
+        self.assertIs(equivalent(r"\frac { 5 } { 7 } x + 5", "(5/7)x + 5"), True)
+        self.assertIs(equivalent(r"x ^ { 2 } - 3 x + 2 = 0", "(x-1)(x-2)=0"), True)
+        self.assertIs(equivalent(r"2 0 \%", r"\frac { 1 } { 5 }"), True)
+
+        frac_q = Question(question_type="numeric", expected_answer="5/6", max_score=2, rubric={})
+        self.assertEqual(grade(frac_q, r"\frac{1}{2} + \frac{1}{3} = \frac{3}{6} + \frac{2}{6} = \frac{5}{6}").score, 2)
+
+        lin_q = Question(question_type="equation", expected_answer="x = 3", max_score=2, rubric={})
+        self.assertEqual(grade(lin_q, r"2x + 4 = 10 \Rightarrow 2x = 6 \Rightarrow x = 3").score, 2)
+
+        quad_q = Question(question_type="equation", expected_answer="x = 2, x = 3", max_score=2, rubric={})
+        self.assertEqual(grade(quad_q, "x^2 - 5x + 6 = 0\n(x-2)(x-3) = 0\nx - 2 = 0 o x - 3 = 0\nx = 2\nx = 3").score, 2)
+        self.assertEqual(grade(quad_q, "x = 2 o x = 3").score, 2)
+        self.assertEqual(grade(quad_q, "(x-2)(x-3) = 0").score, 2)
+        self.assertEqual(grade(quad_q, "x = 2\nx = 5").score, 0)
+
+        sqrt_q = Question(question_type="equation", expected_answer="x^2 = 9", max_score=2, rubric={})
+        self.assertEqual(grade(sqrt_q, r"x = \pm 3").score, 2)
 
 
 @skipUnless(os.getenv("TEST_DATABASE_URL"), "Configura TEST_DATABASE_URL para probar con PostgreSQL.")
