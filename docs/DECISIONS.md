@@ -1,17 +1,17 @@
 # Registro de Decisiones de Arquitectura (ADRs)
 
-## ADR-01: Un solo motor de base de datos (PostgreSQL / Neon)
-* **Decisión:** Representar tanto datos transaccionales como el grafo curricular (`concepts` + `concept_edges`) en PostgreSQL (Neon), descartando Neo4j durante la hackathon.
-* **Motivo:** Reduce infraestructura, latencia de integración y riesgo operativo en 21 horas.
+## ADR-01: FastAPI como backend único
+* **Decisión:** Utilizar `Python + FastAPI` como único backend del MVP junto a `PostgreSQL` (Neon), descartando mezclar Express y FastAPI.
+* **Motivo:** Simplifica el trabajo en equipo de 2 personas, entrega documentación OpenAPI automática para el frontend e integra nativamente `SymPy` en Python.
 
-## ADR-02: Patrón asíncrono 202 Accepted + Webhooks n8n + Callbacks
-* **Decisión:** El backend responde `202 Accepted` inmediatamente con un `runId`, dispara n8n por webhook y recibe los resultados vía callback interno idempotente.
-* **Motivo:** Permite desplegar en serverless (Vercel + Neon) sin timeouts bloqueantes y hace que n8n sea una pieza estructural real.
+## ADR-02: Calificación asistida con SymPy y ruta obligatoria `needs_review`
+* **Decisión:** El sistema extrae respuestas manuscritas mediante OCR/visión multimodal y califica según rúbrica + `SymPy` (en expresiones matemáticas compatibles). Cuando la lectura tiene baja confianza, la prueba pasa a estado `needs_review` sin calcular nota definitiva ni asignar cero.
+* **Motivo:** Evita penalizar al estudiante por fallos de lectura de caligrafía y mantiene al docente en control.
 
-## ADR-03: Taxonomía cerrada + `FIXTURE_MODE` obligatorio
-* **Decisión:** El servicio de IA solo puede devolver los 6 códigos de error definidos y cuenta con un modo determinista sin API key.
-* **Motivo:** Evita alucinaciones de categorías, garantiza explicabilidad pedagógica y protege la demo en vivo ante caídas de red o cuotas de LLM.
+## ADR-03: Almacenamiento de archivos fuera de PostgreSQL
+* **Decisión:** Guardar las imágenes/PDF de pruebas en carpeta controlada o almacenamiento de objetos (ej. Vercel Blob) y persistir únicamente `file_ref` en PostgreSQL.
+* **Motivo:** Evita inflar la base de datos con binarios pesados y mantiene ágiles las consultas y migraciones.
 
-## ADR-04: Datos 100% sintéticos y supervisión docente obligatoria
-* **Decisión:** Códigos `E01–E30` sin PII; ninguna intervención pasa a `approved` sin acción explícita del docente.
-* **Motivo:** Cumplimiento ético y alineación con guías de IA responsable en educación (UNESCO 2023).
+## ADR-04: Demo vertical de 5 estudiantes y reevaluación comparable
+* **Decisión:** Demostrar el ciclo completo con 1 clase ficticia de 5 estudiantes, 4 ejercicios y 1 reevaluación enlazada por `baseline_assessment_id`, advirtiendo cuando las habilidades medidas no son directamente comparables.
+* **Motivo:** Una demo vertical verificable de principio a fin es más sólida y honesta que una simulación masiva frágil.

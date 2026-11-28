@@ -1,112 +1,79 @@
-# Contratos de Integración API (A–F)
+# Contratos de Integración API (Plan 2 Personas · FastAPI)
 
-## Reglas generales
-* IDs en formato UUID (string); fechas en ISO 8601 UTC.
-* JSON en API usa `camelCase`; la base de datos usa `snake_case`.
-* Errores estandarizados: `{ "error": { "code": "...", "message": "...", "details": {} } }`.
-* Llamadas internas (callbacks desde n8n) requieren cabecera `x-internal-token: <INTERNAL_API_TOKEN>`.
-* Idempotencia obligatoria por `runId`.
+Persona 2 implementa y mantiene estos endpoints en FastAPI con documentación OpenAPI; Persona 1 los consume desde `/frontend` sin cambiar su semántica ni nombres de propiedades sin coordinación previa.
 
-## Estados válidos
-* `analysis_runs`: `queued`, `processing`, `completed`, `failed`
-* `diagnostic_patterns`: `proposed`, `approved`, `edited`, `rejected`
-* `interventions`: `draft`, `pending_approval`, `approved`, `assigned`, `completed`
-* `followup`: `pending`, `completed`, `insufficient_data`
+## Contrato mínimo de estados (10 valores consistentes)
+`draft`, `published`, `pending`, `processing`, `completed`, `needs_review`, `failed`, `proposed`, `approved`, `rejected`.
 
 ---
 
-## Contrato A — Crear análisis
-`POST /api/v1/assessments/{assessmentId}/analyze`
-Response `202 Accepted`:
+## Endpoints MVP (17 rutas)
+
+| Método y ruta | Uso | Consumidor |
+| :--- | :--- | :--- |
+| `GET /api/classes` | Listar cursos/clases del docente. | Frontend |
+| `GET /api/classes/{class_id}/students` | Listar estudiantes de una clase. | Frontend |
+| `POST /api/assessments` | Crear evaluación y metadatos. | Frontend |
+| `GET /api/assessments/{id}` | Consultar evaluación, preguntas y estado. | Frontend |
+| `POST /api/assessments/{id}/questions` | Crear/agregar pregunta. | Frontend |
+| `PUT /api/questions/{id}` | Editar pregunta. | Frontend |
+| `POST /api/assessments/{id}/publish` | Publicar evaluación. | Frontend |
+| `POST /api/submissions` | Registrar prueba/archivo por estudiante. | Frontend |
+| `GET /api/assessments/{id}/submissions` | Listar pruebas y estados. | Frontend |
+| `GET /api/submissions/{id}/analysis` | Consultar análisis por pregunta. | Frontend |
+| `POST /api/analysis/{id}/review` | Guardar corrección/aprobación docente. | Frontend |
+| `GET /api/assessments/{id}/diagnosis` | Obtener grupos y resumen por habilidad. | Frontend |
+| `POST /api/recommendations/{id}/approve` | Aprobar recomendación (y endpoints para editar/descartar). | Frontend |
+| `POST /api/interventions` | Registrar acción de refuerzo aplicada. | Frontend |
+| `POST /api/assessments/{id}/reassessment-link` | Enlazar reevaluación con evaluación inicial. | Frontend |
+| `GET /api/students/{id}/progress?baseline={id}&followup={id}` | Comparativa por estudiante. | Frontend |
+| `GET /api/assessments/{id}/comparison?followup={id}` | Comparativa agregada del curso. | Frontend |
+
+*(Adicionalmente, n8n consume endpoints internos de FastAPI protegidos con `INTERNAL_API_TOKEN` para leer metadatos, ejecutar reglas de evaluación/SymPy, marcar `needs_review`/`failed` y guardar resultados/recomendaciones).*
+
+---
+
+## Ejemplos de payloads
+
+### Objeto de pregunta
 ```json
 {
-  "runId": "uuid",
-  "status": "queued",
-  "message": "Analysis accepted"
+  "statement": "Resuelve: 2x + 4 = 10",
+  "question_type": "open_response",
+  "max_score": 2,
+  "expected_answer": "x = 3",
+  "skill": "ecuaciones_primer_grado",
+  "rubric": {
+    "steps": ["resta 4 a ambos lados", "divide entre 2"],
+    "partial_credit": true
+  }
 }
 ```
 
-## Contrato B — Webhook n8n (Diagnóstico)
-`POST {N8N_WEBHOOK_URL}/fallaraiz/diagnose`
+### Resultado de análisis
 ```json
 {
-  "event": "assessment.analysis.requested",
-  "runId": "uuid",
-  "assessmentId": "uuid",
-  "classId": "uuid",
-  "questionIds": ["uuid"],
-  "responseBatch": [
-    {
-      "responseId": "uuid",
-      "studentCode": "E01",
-      "questionId": "uuid",
-      "questionText": "Desarrolla 3(x + 2)",
-      "answerText": "3x + 2",
-      "expectedConceptCode": "ALG-DISTRIBUTIVE"
-    }
-  ],
-  "conceptCatalog": [
-    { "code": "ALG-DISTRIBUTIVE", "title": "Propiedad distributiva" }
-  ],
-  "errorTaxonomy": ["ERR-DIST-PARTIAL", "ERR-INSUFFICIENT-EVIDENCE"]
+  "submission_id": "sub_001",
+  "question_id": "q_001",
+  "recognized_text": "2x + 4 = 10; 2x = 14; x = 7",
+  "score": 0.5,
+  "max_score": 2,
+  "confidence": 0.94,
+  "review_required": false,
+  "skill": "ecuaciones_primer_grado",
+  "error_category": "operacion_inversa",
+  "evidence": "El estudiante suma 4 en lugar de restarlo al despejar."
 }
 ```
 
-## Contrato C — AI Service (Diagnóstico por lote)
-`POST /v1/diagnose` → Response `200 OK`:
+### Recomendación
 ```json
 {
-  "runId": "uuid",
-  "items": [
-    {
-      "responseId": "uuid",
-      "errorCode": "ERR-DIST-PARTIAL",
-      "conceptCode": "ALG-DISTRIBUTIVE",
-      "observedEvidence": "El 3 solo multiplica a x.",
-      "rationale": "La respuesta conserva el +2 sin multiplicarlo.",
-      "confidence": 0.88,
-      "needsTeacherReview": true
-    }
-  ]
+  "skill": "ecuaciones_primer_grado",
+  "title": "Práctica guiada de operaciones inversas",
+  "objective": "Reforzar el despeje de incógnitas en ecuaciones simples.",
+  "activity": "Resolver 5 ecuaciones de un paso y explicar la operación aplicada en ambos lados.",
+  "rationale": "El grupo presenta errores repetidos al aislar la variable.",
+  "requires_teacher_approval": true
 }
 ```
-
-## Contrato D — Callback interno (Persistir resultado)
-`POST /api/v1/internal/analysis-runs/{runId}/results`
-```json
-{
-  "items": [],
-  "patterns": [],
-  "model": "provider/model-name",
-  "promptVersion": "diagnose-v1"
-}
-```
-Response `200 OK`: `{ "status": "completed", "runId": "uuid" }`
-
-## Contrato E — Consultar diagnóstico
-`GET /api/v1/analysis-runs/{runId}`
-```json
-{
-  "runId": "uuid",
-  "status": "completed",
-  "patterns": [
-    {
-      "id": "uuid",
-      "code": "ERR-DIST-PARTIAL",
-      "label": "Distribución incompleta",
-      "studentCount": 9,
-      "confidence": 0.82,
-      "hypothesis": "...",
-      "evidence": [{ "studentCode": "E01", "answerExcerpt": "3x + 2" }],
-      "prerequisiteCandidates": ["ALG-EXPRESSIONS"]
-    }
-  ]
-}
-```
-
-## Contrato F — Generar intervención
-`POST /api/v1/patterns/{patternId}/interventions/generate` → Response `202 Accepted`:
-```json
-{ "interventionJobId": "uuid", "status": "queued" }
-```
-n8n llama a AI Service `POST /v1/interventions` y guarda el borrador en backend en estado `pending_approval`.

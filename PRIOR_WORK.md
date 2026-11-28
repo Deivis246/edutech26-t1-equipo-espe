@@ -4,21 +4,21 @@ Este documento declara con transparencia qué existía antes del inicio de la **
 
 ## 1. Trabajo previo al inicio de la hackathon
 
-* **Documento de diseño y acuerdo técnico (Plan Maestro):** Antes del evento, el equipo preparó la especificación conceptual del problema educativo, el alcance del MVP (Matemáticas — Álgebra inicial), la propuesta de contratos API (A–F), el esquema lógico de datos y la taxonomía cerrada de errores conceptuales.
-* **Software de terceros / Open Source:** Se utilizan exclusivamente frameworks y herramientas estándar de código abierto o servicios administrados (React, Vite, TypeScript, Node.js, Express, PostgreSQL/Neon, n8n y SDKs oficiales).
+* **Plan Maestro de Desarrollo (2 integrantes):** Especificación funcional y técnica del ciclo cerrado (configurar evaluación, cargar pruebas manuscritas, calificar con revisión de incertidumbre `needs_review`, diagnosticar por habilidades, recomendar, intervenir y reevaluar), contratos API iniciales y criterios de aceptación.
+* **Herramientas Open Source y servicios administrados:** React, TypeScript, Vite, Python, FastAPI, SymPy, PostgreSQL/Neon, n8n y SDKs oficiales de proveedores de IA/visión.
 
 ## 2. Trabajo construido durante la hackathon
 
-Todo el código fuente, configuración de base de datos, workflows ejecutables de n8n, prototipo visual en Figma, catálogo JSON validado, dataset sintético de 30 estudiantes (`E01–E30`), pruebas y despliegue en línea se desarrollan durante las horas oficiales de la hackathon:
+Todo el código fuente, esquema SQL, seed ficticio, workflows de n8n, prototipo en Figma, pruebas y despliegue se construyen durante las horas oficiales del evento:
 
-* Implementación del repositorio base, documentación viva (`docs/`), licenciamiento y configuración de entorno.
-* Diseño de pantallas MVP en Figma y construcción del frontend docente.
-* Implementación de la API REST, migraciones PostgreSQL, seed reproducible e idempotencia por `runId`.
-* Implementación del servicio de IA con validación estricta de esquemas y `FIXTURE_MODE`.
-* Construcción, conexión, pruebas y exportación de los workflows `01-diagnose.json`, `02-generate-intervention.json` y `03-followup.json` en `n8n/`.
-* Integración de punta a punta, validación humana de una muestra de respuestas y ensayo de demo.
+* Repositorio base, documentación viva (`docs/`), licenciamiento y configuración de entorno.
+* Diseño de las 10 pantallas MVP en Figma y frontend en `/frontend` (React + TypeScript + Vite).
+* Backend único en `/backend` (Python + FastAPI + SymPy) y esquema PostgreSQL en `/database`.
+* Integración con proveedor de visión/OCR con ruta explícita de baja confianza (`needs_review`).
+* Workflows ejecutables de n8n (`process_submission.json` y `generate_recommendations.json`) exportados sin secretos.
+* Demo vertical completa con 5 estudiantes ficticios, 4 ejercicios y reevaluación enlazada.
 
 ## 3. Declaración de integridad
 
-* No se reutilizó código propietario de proyectos previos ni bases de datos reales de instituciones educativas.
-* Todos los datos de estudiantes y respuestas son sintéticos y fueron creados específicamente para esta demostración.
+* No se reutilizó código propietario previo ni datos reales de estudiantes o instituciones educativas.
+* Las pruebas de demostración corresponden a estudiantes ficticios y material preparado específicamente para el evento.

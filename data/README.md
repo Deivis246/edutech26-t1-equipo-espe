@@ -1,56 +1,27 @@
 # Datos de Demostración y Privacidad (`data/`)
 
-> **Declaración importante:** Todos los datos utilizados en FALLARAÍZ para la demostración de la hackathon son **100% sintéticos**. No se utilizan nombres, correos, identificaciones ni respuestas reales de menores de edad ni de instituciones educativas reales.
+> **Declaración importante:** Para la hackathon se utilizan **estudiantes, nombres e imágenes ficticias o material autorizado**, preparados específicamente para demostrar el ciclo completo de FALLARAÍZ sin exponer datos personales reales de menores.
 
 ---
 
-## 1. Descripción del Dataset Sintético
+## 1. Escenario de demostración vertical
 
-* **Contexto ficticio:** Curso de educación secundaria en Ecuador, asignatura **Matemáticas — Álgebra inicial y ecuaciones de primer grado**.
-* **Estudiantes:** 30 estudiantes seudonimizados identificados únicamente por códigos estables **`E01` a `E30`**.
-* **Evaluación inicial:** 4 preguntas abiertas breves asociadas a conceptos del grafo curricular (propiedad distributiva, igualdad/operaciones equivalentes, manejo de signos/fracciones y traducción verbal-algebraica).
-* **Distribución de respuestas:** Incluye deliberadamente:
-  * Respuestas correctas (no deben etiquetarse como error).
-  * Errores conceptuales repetidos (para formar patrones colectivos trazables).
-  * Errores aislados.
-  * Respuestas ambiguas o vacías (para probar abstención con `ERR-INSUFFICIENT-EVIDENCE`).
-* **Evaluación posterior paralela (Follow-up):** Preguntas nuevas con números y contextos diferentes que evalúan los mismos conceptos para medir transferencia y mostrar un cambio descriptivo, sin afirmar causalidad.
+En lugar de una simulación masiva frágil, la demo utiliza un conjunto pequeño y 100% verificable de extremo a extremo:
 
----
-
-## 2. Taxonomía Cerrada de Errores (MVP)
-
-| Código | Nombre | Indicador observable |
-| :--- | :--- | :--- |
-| `ERR-DIST-PARTIAL` | Distribución incompleta | El factor externo multiplica solo uno de los términos (ej. `3(x + 2) → 3x + 2`). |
-| `ERR-EQUALITY-IMBALANCE` | Operación no equivalente | Se modifica un lado de la igualdad sin conservar equivalencia. |
-| `ERR-SIGN-OPERATION` | Manejo de signos | Error al sumar/restar términos o al operar con signos negativos. |
-| `ERR-FRACTION-OP` | Operación con fracciones | Error de denominador común, equivalencia o simplificación. |
-| `ERR-WORD-TRANSLATION` | Traducción verbal-algebraica | La ecuación planteada no representa las relaciones del enunciado. |
-| `ERR-INSUFFICIENT-EVIDENCE` | Evidencia insuficiente | Respuesta vacía, ilegible o demasiado breve para clasificar. |
+* **Curso ficticio:** 1 clase de Matemáticas de secundaria con **5 estudiantes ficticios**.
+* **Evaluación inicial:** **4 ejercicios** configurados por el docente desde la interfaz, asociados a habilidades concretas:
+  1. Operaciones inversas (ej. `2x + 4 = 10`).
+  2. Suma de fracciones.
+  3. Propiedad distributiva (ej. `3(x + 2)`).
+  4. Traducción de un enunciado verbal a ecuación.
+* **Pruebas cargadas (imágenes/PDF):** 5 pruebas manuscritas elaboradas con una **plantilla numerada**, fotografías claras y una sola prueba por archivo para reducir riesgo de OCR, incluyendo al menos un caso con baja confianza para demostrar la ruta **`needs_review`**.
+* **Reevaluación enlazada:** 1 evaluación posterior vinculada a la inicial mediante `baseline_assessment_id`, midiendo las mismas habilidades con ejercicios nuevos para calcular la comparativa antes/después.
 
 ---
 
-## 3. Grafo Curricular Base
+## 2. Reglas de manejo de datos y privacidad
 
-Relaciones permitidas entre conceptos: `PREREQUISITE_OF`, `SUPPORTS`, `RELATED_TO`.
-
-```text
-ARITH-OPERATIONS
- ├──► FRACTIONS-OPERATIONS
- ├──► ALG-EQUIVALENCE
- ├──► ALG-DISTRIBUTIVE
- ├──► ALG-LINEAR-EQUATIONS
- └──► ALG-WORD-PROBLEMS
-```
-
-*(Modelo demostrativo acotado para el MVP; no pretende sustituir el currículo nacional completo).*
-
----
-
-## 4. Reglas de Privacidad y Ética
-
-1. Nunca almacenar nombres reales, correos, cédulas ni datos sensibles.
-2. Nunca enviar PII a proveedores LLM externos.
-3. No usar los datos ni el diagnóstico para rankear, castigar o etiquetar estudiantes.
-4. Mantener la trazabilidad exacta entre cada patrón diagnosticado y los fragmentos textuales de respuesta por código `E01–E30`.
+1. **Sin PII innecesaria:** al enviar solicitudes al proveedor de visión/IA se utilizan identificadores internos (`submission_id`, `question_id`), evitando enviar nombres reales.
+2. **Validación de archivos:** limitar tipos (PNG, JPG, PDF) y tamaño máximo (`MAX_UPLOAD_MB`), sin almacenar binarios pesados dentro de tablas de PostgreSQL.
+3. **Transparencia en la interfaz:** distinguir claramente qué parte fue reconocida automáticamente por OCR/IA, qué parte requirió revisión (`needs_review`) y qué parte fue corregida/aprobada por el docente.
+4. **Modo demo etiquetado:** si se muestran datos precargados o un adaptador de respaldo, la interfaz debe etiquetarlo explícitamente como modo demo.

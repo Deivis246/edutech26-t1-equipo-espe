@@ -1,15 +1,17 @@
-# Guion de Demo Cronometrado (3 minutos)
+# Guion de Demo y Pitch de 3 Minutos
 
-| Tiempo | Qué mostrar | Mensaje clave |
-| :--- | :--- | :--- |
-| `0:00–0:25` | Dashboard con curso demo de 30 estudiantes (`E01–E30`). | *"Un docente puede ver notas, pero no siempre sabe qué concepto está detrás de los errores."* |
-| `0:25–0:50` | Evaluación de 4 preguntas y respuestas sintéticas. | *"Estas respuestas son evidencia de una evaluación; usamos datos 100% sintéticos, sin datos reales de menores."* |
-| `0:50–1:20` | Pulsar **Analizar**; mostrar n8n ejecutándose y cambio de estado. | *"n8n coordina el flujo entre la API, la base de conocimiento y el análisis IA."* |
-| `1:20–1:55` | Mostrar 2–3 patrones con evidencias textuales y códigos `E01–E30`. | *"No etiquetamos estudiantes: agrupamos patrones observables y mostramos qué respuestas los respaldan."* |
-| `1:55–2:25` | Abrir prerrequisitos del grafo e intervención propuesta; aprobar como docente. | *"El sistema relaciona el error con conceptos previos y propone una actividad; el docente decide."* |
-| `2:25–2:45` | Mostrar resultado de evaluación paralela (follow-up). | *"Después comprobamos si el patrón disminuyó en una tarea nueva. Es seguimiento descriptivo, no prueba causal."* |
-| `2:45–3:00` | Cierre con propuesta de valor. | *"FALLARAÍZ convierte respuestas en evidencia accionable para el docente."* |
+## Estructura sugerida del Pitch (180 segundos)
+1. **Problema (25 s):** Las notas muestran cuánto obtuvo el estudiante, pero no siempre hacen visible qué habilidad necesita reforzar ni si el refuerzo funcionó.
+2. **Solución (35 s):** FALLARAÍZ convierte evaluaciones tradicionales en un ciclo cerrado de calificación asistida, diagnóstico por habilidades, intervención y seguimiento.
+3. **Demo en vivo (90 s):**
+   * Crear evaluación de 4 ejercicios (operaciones inversas, suma de fracciones, propiedad distributiva, traducción verbal-algebraica) con puntaje, habilidad y rúbrica.
+   * Cargar pruebas manuscritas de 5 estudiantes ficticios (plantilla numerada).
+   * Mostrar ejecución real de **n8n** (`process_submission.json`): OCR/visión, calificación/SymPy y manejo de baja confianza (`needs_review`) revisado por el docente.
+   * Mostrar diagnóstico por habilidades (grupos superpuestos), aprobar una recomendación y registrar la intervención.
+   * Cargar reevaluación enlazada y mostrar la comparativa inicial vs. posterior por estudiante y habilidad.
+4. **Impacto y viabilidad (30 s):** El docente mantiene el control; la plataforma organiza evidencias y facilita decisiones de refuerzo.
+5. **Cierre (10 s):** *"No solo medimos una nota: hacemos visible la evolución de habilidades."*
 
-## Plan de contingencia
-* Si falla internet o el proveedor LLM: activar `FIXTURE_MODE=true` y declararlo explícitamente.
-* Si falla n8n en vivo: mostrar los workflows exportados en `n8n/` y reproducir el callback con fixture declarando la limitación con transparencia.
+## Reglas de transparencia en la demo
+* No presentar datos ficticios o de respaldo como si fueran datos reales.
+* Distinguir claramente qué parte fue reconocida automáticamente y qué parte fue revisada por el docente.
