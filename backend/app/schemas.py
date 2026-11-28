@@ -18,6 +18,15 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
 
+class TeacherProfileView(Model):
+    display_name: str
+    role: str
+    institution: str
+    department: str
+    email: str
+    phone_extension: str
+
+
 class CourseView(Model):
     id: str
     name: str
@@ -120,6 +129,17 @@ class QuestionInput(Model):
         if sum(item.points for item in self.rubric.criteria) > self.max_score + 1e-8:
             raise ValueError("Los puntos de la rúbrica superan el puntaje de la pregunta.")
         return self
+
+
+class QuestionPhotoDraft(Model):
+    statement: str = ""
+    problem: str = ""
+    question_type: Literal["open_response", "numeric", "expression", "equation", "modeling"] | None = None
+    expected_answer: str = ""
+    procedure: str = ""
+    answer_points: str = ""
+    procedure_points: str = ""
+    source: Literal["local_ocr"] = "local_ocr"
 
 
 class QuestionView(QuestionInput):
@@ -254,6 +274,14 @@ class FindingEvidence(Model):
     observed_issue: str
 
 
+class StudyResource(Model):
+    kind: Literal["video", "lesson", "course"]
+    title: str
+    publisher: str
+    url: str
+    focus: str
+
+
 class FindingView(Model):
     id: UUID
     analysis_id: UUID
@@ -262,6 +290,7 @@ class FindingView(Model):
     concept_id: str
     label: str
     evidence: FindingEvidence
+    resources: list[StudyResource] = Field(default_factory=list)
     relationship: str | None
     confidence: float | None
     verification_activity: str
@@ -306,12 +335,27 @@ class RecommendationView(Model):
     id: UUID
     group_id: UUID
     skill: str
+    topic: str
     title: str
     objective: str
     activity: str
     rationale: str
+    evidence: list[FindingEvidence] = Field(default_factory=list)
+    resources: list[StudyResource] = Field(default_factory=list)
+    source: Literal["gemini", "xai", "groq", "openrouter", "openai", "local", "teacher", "legacy"]
+    can_regenerate: bool = False
     status: Literal["proposed", "approved", "rejected"]
     requires_teacher_approval: bool
+
+
+class StudyAdvice(Model):
+    topic: ShortText
+    objective: Text
+    rationale: Text
+    activity: Text
+    resource_kind: Literal["video", "lesson", "course"]
+    resource_query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=120,
+                                                     pattern=r"^[\p{L}\p{N}\s(),.+-]+$")]
 
 
 class RecommendationEdit(Model):
@@ -362,6 +406,25 @@ class Comparison(Model):
     students: list[StudentProgress]
     groups: list[GroupProgress]
     note: str
+
+
+class StudentActivityGradeInput(Model):
+    title: ShortText
+    kind: Literal["homework", "classwork", "project"]
+    activity_date: date
+    score: Annotated[float, Field(ge=0, le=1000)]
+    max_score: Points
+
+    @model_validator(mode="after")
+    def validate_score(self):
+        if self.score > self.max_score:
+            raise ValueError("La nota no puede superar el puntaje máximo.")
+        return self
+
+
+class StudentActivityGradeView(StudentActivityGradeInput):
+    id: UUID
+    is_demo: bool
 
 
 class StudentSubmissionSummary(Model):

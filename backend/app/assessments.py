@@ -1,3 +1,4 @@
+import logging
 import re
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -11,7 +12,10 @@ from sqlalchemy.orm import Session
 from . import local_ocr, provider
 from .config import Settings, get_settings
 from .database import get_db
-from .models import Analysis, Assessment, Concept, ConceptRelation, Course, Finding, GroupMember, Intervention, Question, Student, Submission
+from .models import (
+    DEMO_TEACHER_ID, Analysis, Assessment, Concept, ConceptRelation, Course, Finding, GroupMember, Intervention,
+    Question, Student, StudentActivityGrade, Submission,
+)
 from .schemas import (
     AssessmentInput, AssessmentSummary, AssessmentView, BaselineInput, ClassificationDraft, ClassificationInput,
     ClassificationSuggestion, ConceptFields, ConceptView, CourseInput, CourseView, QuestionInput, QuestionView,
@@ -21,6 +25,7 @@ from .storage import validate_upload
 
 
 router = APIRouter(tags=["evaluaciones"])
+logger = logging.getLogger(__name__)
 DB = Annotated[Session, Depends(get_db)]
 Config = Annotated[Settings, Depends(get_settings)]
 
@@ -49,10 +54,37 @@ def list_classes(db: DB):
 @router.post("/classes", response_model=CourseView, status_code=201)
 def create_class(payload: CourseInput, db: DB):
     course = Course(id=f"curso-{uuid4().hex[:12]}", name=payload.name, subject=payload.subject,
-                    teacher_id="docente-demo")
+                    teacher_id=DEMO_TEACHER_ID)
     db.add(course)
     db.commit()
     return course
+
+
+@router.put("/classes/{class_id}", response_model=CourseView)
+def update_class(class_id: str, payload: CourseInput, db: DB):
+    course = get_or_404(db, Course, class_id, lock=True)
+    course.name = payload.name
+    course.subject = payload.subject
+    db.commit()
+    return course
+
+
+@router.delete("/classes/{class_id}", status_code=204)
+def delete_class(class_id: str, db: DB):
+    course = get_or_404(db, Course, class_id, lock=True)
+    conflict = "Este curso tiene estudiantes o evaluaciones asociados. Solo se pueden eliminar cursos vacíos."
+    has_students = db.scalar(select(Student.id).where(Student.class_id == class_id).limit(1)) is not None
+    has_assessments = db.scalar(select(Assessment.id).where(Assessment.class_id == class_id).limit(1)) is not None
+    if has_students or has_assessments:
+        raise HTTPException(409, conflict)
+    db.delete(course)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if getattr(exc.orig, "sqlstate", None) == "23503":
+            raise HTTPException(409, conflict) from exc
+        raise
 
 
 def _compose_display_name(values: dict[str, str]) -> str:
@@ -105,13 +137,14 @@ def delete_student(student_id: str, db: DB):
     student = get_or_404(db, Student, student_id, lock=True)
     has_submission = db.scalar(select(Submission.id).where(Submission.student_id == student_id).limit(1))
     has_group = db.scalar(select(GroupMember.group_id).where(GroupMember.student_id == student_id).limit(1))
+    has_grades = db.scalar(select(StudentActivityGrade.id).where(StudentActivityGrade.student_id == student_id).limit(1))
     has_intervention = any(
         student_id in (item.participant_ids or []) for item in db.scalars(select(Intervention))
     )
-    if has_submission or has_group or has_intervention:
+    if has_submission or has_group or has_grades or has_intervention:
         raise HTTPException(
             409,
-            "Este estudiante tiene entregas o historial registrado. Desactívalo en lugar de eliminarlo para conservar las evidencias.",
+            "Este estudiante tiene entregas, notas o historial registrado. Desactívalo para conservar sus registros.",
         )
     db.delete(student)
     db.commit()
@@ -133,6 +166,7 @@ def suggest_skills(payload: ClassificationInput, db: DB, settings: Config):
             ("traduccion_algebraica", r"escribe|traduce|representa"),
             ("suma_fracciones", r"\d+\s*/\s*\d+\s*\+\s*\d+\s*/\s*\d+"),
             ("propiedad_distributiva", r"desarrolla|expande|distributiva"),
+            ("trinomio_cuadrado_perfecto", r"trinomio\s+cuadrado\s+perfecto"),
             ("ecuaciones_primer_grado", r"resuelve|despeja"),
         )
         suggestions = [ClassificationDraft(skill_id=skill, reason="Coincide con el patrón del catálogo demo.")
@@ -280,12 +314,9 @@ def procedure_photo(id: UUID, db: DB, settings: Config, file: UploadFile):
         raise HTTPException(415, "Elige una imagen JPG o PNG.")
     validate_upload(file, settings.max_upload_mb)
     try:
-        text = local_ocr.transcribe_photo(file.file, file.content_type)
+        return local_ocr.extract_question_photo(file.file, file.content_type)
     except (ValueError, OSError) as exc:
-        raise HTTPException(422, "No se pudo abrir la imagen. Prueba con otro JPG o PNG.") from exc
-    if not text:
-        raise HTTPException(422, "No se detectó texto. Puedes escribir el procedimiento en el cuadro.")
-    return {"text": text}
+        raise HTTPException(422, "No se pudo leer la imagen. Prueba con otro JPG o PNG y procura que los campos se distingan.") from exc
 
 
 @router.post("/assessments/{id}/questions", response_model=QuestionView, status_code=201)

@@ -220,6 +220,10 @@ Edita `.env` y coloca tu cadena de PostgreSQL en `DATABASE_URL` (por ejemplo `po
 
 4. **Inicializa las tablas con la semilla ficticia y arranca FastAPI (Terminal 1):**
 
+### Variables para despliegue
+
+No subas `.env` al repositorio: contiene claves privadas y `.gitignore` lo excluye. En el panel de variables de entorno del proveedor donde despliegues el backend, crea `GEMINI_API_KEY` con la clave nueva y configura `GEMINI_TEXT_MODEL=gemini-3.6-flash` y `GEMINI_FALLBACK_MODELS=gemini-3.5-flash-lite,gemini-2.5-flash,gemini-2.5-flash-lite`. Para habilitar los respaldos, configura también `AI_TEXT_CHAIN=gemini,xai,openrouter,openai` y agrega las credenciales que tengas para `XAI_API_KEY`, `OPENROUTER_API_KEY` y `AI_API_KEY`, junto con sus modelos `XAI_TEXT_MODEL`, `OPENROUTER_TEXT_MODEL` y `AI_TEXT_MODEL`. El sistema intenta cada proveedor en ese orden y, si todos fallan, conserva una recomendación local contextual. No configures proveedores de pago sin revisar primero sus condiciones y límites. Mantén `DEMO_MOCK_AI=true` si quieres conservar el OCR local; esa variable no desactiva el análisis generativo de recomendaciones.
+
 ```powershell
 .\.venv\Scripts\python.exe -m database.init_demo --seed
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000

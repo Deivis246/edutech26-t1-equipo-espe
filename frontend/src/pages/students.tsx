@@ -1,84 +1,16 @@
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
-import { keys, useApi, useCourseGroups, useCourses, useSave, useStudentOverview, useStudents } from '../api'
-import { Badge, ButtonLink, ConfirmDialog, Empty, ErrorBox, Field, Icon, Loading, Notice, PageTitle, SectionTitle, dateLabel, examPath, number } from '../components'
-import type { Concept, Student } from '../types'
+import { keys, useApi, useCourseGroups, useCourses, useStudentOverview, useStudents } from '../api'
+import { Badge, ButtonLink, Empty, ErrorBox, Icon, Loading, Notice, PageTitle, SectionTitle, dateLabel, examPath, number } from '../components'
+import type { Assessment, Course, Student } from '../types'
+import { StudentAcademicHistory } from './student-academic-history'
 
 type StudentsTab = 'roster' | 'groups'
-type DetailTab = 'skills' | 'submissions' | 'findings' | 'groups'
+type DetailTab = 'history' | 'skills' | 'submissions' | 'findings' | 'groups'
 
-function StudentForm({
-  title,
-  initial,
-  pending,
-  error,
-  submitLabel,
-  onSubmit,
-  onCancel,
-}: {
-  title: string
-  initial?: Student | null
-  pending: boolean
-  error: unknown
-  submitLabel: string
-  onSubmit: (data: { nombre1: string; nombre2: string; apellido1: string; apellido2: string }) => void
-  onCancel: () => void
-}) {
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const fields = new FormData(event.currentTarget)
-    onSubmit({
-      nombre1: String(fields.get('nombre1') ?? '').trim(),
-      nombre2: String(fields.get('nombre2') ?? '').trim(),
-      apellido1: String(fields.get('apellido1') ?? '').trim(),
-      apellido2: String(fields.get('apellido2') ?? '').trim(),
-    })
-  }
-
-  return (
-    <section className="surface padded stack">
-      <SectionTitle title={title} detail="Primer nombre y primer apellido son obligatorios." />
-      <form className="form-grid" onSubmit={handleSubmit}>
-        <Field label="Primer nombre">
-          <input name="nombre1" required maxLength={60} defaultValue={initial?.nombre1 ?? ''} autoFocus />
-        </Field>
-        <Field label="Segundo nombre (opcional)">
-          <input name="nombre2" maxLength={60} defaultValue={initial?.nombre2 ?? ''} />
-        </Field>
-        <Field label="Primer apellido">
-          <input name="apellido1" required maxLength={60} defaultValue={initial?.apellido1 ?? ''} />
-        </Field>
-        <Field label="Segundo apellido (opcional)">
-          <input name="apellido2" maxLength={60} defaultValue={initial?.apellido2 ?? ''} />
-        </Field>
-        <div className="actions">
-          <button className="button button-primary" disabled={pending}>
-            <Icon name="check" />{pending ? 'Guardando…' : submitLabel}
-          </button>
-          <button type="button" className="button button-plain" onClick={onCancel}>Cancelar</button>
-        </div>
-      </form>
-      <ErrorBox error={error} />
-    </section>
-  )
-}
-
-function StudentDetailPanel({
-  student,
-  onEdit,
-  onToggleStatus,
-  onRequestDelete,
-  statusPending,
-}: {
-  student: Student
-  onEdit: (student: Student) => void
-  onToggleStatus: (student: Student) => void
-  onRequestDelete: (student: Student) => void
-  statusPending: boolean
-}) {
+function StudentDetailPanel({ student, onBack }: { student: Student; onBack: () => void }) {
   const overview = useStudentOverview(student.id)
-  const [detailTab, setDetailTab] = useState<DetailTab>('skills')
+  const [detailTab, setDetailTab] = useState<DetailTab>('history')
 
   return (
     <section className="surface padded stack student-detail-card">
@@ -87,27 +19,9 @@ function StudentDetailPanel({
           <h2>{student.display_name}</h2>
           <Badge status={student.active ? 'active' : 'inactive'} />
         </div>
-        <div className="actions actions-nowrap">
-          <button type="button" className="button button-secondary" onClick={() => onEdit(student)}>
-            <Icon name="pencil-simple" />Editar
-          </button>
-          <button
-            type="button"
-            className="button button-secondary"
-            disabled={statusPending}
-            onClick={() => onToggleStatus(student)}
-          >
-            <Icon name={student.active ? 'prohibit' : 'check-circle'} />
-            {student.active ? 'Desactivar' : 'Reactivar'}
-          </button>
-          <button
-            type="button"
-            className="button button-danger"
-            onClick={() => onRequestDelete(student)}
-          >
-            <Icon name="trash" />Eliminar
-          </button>
-        </div>
+        <button type="button" className="button button-plain" onClick={onBack}>
+          <Icon name="caret-left" />Vista del curso
+        </button>
       </div>
 
       {!student.active && (
@@ -121,32 +35,11 @@ function StudentDetailPanel({
 
       {overview.data && (
         <div className="stack student-detail-body">
-          <div className="student-kpis">
-            <div className="question-card">
-              <small className="muted">Promedio general</small>
-              <div className="metric-amount">
-                {overview.data.average_pct !== null ? `${number.format(overview.data.average_pct)} %` : '—'}
-              </div>
-            </div>
-            <div className="question-card">
-              <small className="muted">Entregas calificadas</small>
-              <div className="metric-amount">
-                {overview.data.completed_submissions} / {overview.data.assessments_total}
-              </div>
-            </div>
-            <div className="question-card">
-              <small className="muted">Hallazgos registrados</small>
-              <div className="metric-amount">{overview.data.findings.length}</div>
-            </div>
-            <div className="question-card">
-              <small className="muted">Grupos / Refuerzos</small>
-              <div className="metric-amount">
-                {overview.data.groups.length} / {overview.data.interventions.length}
-              </div>
-            </div>
-          </div>
-
-          <div className="segmented" role="tablist" aria-label="Detalle del estudiante">
+          <div className="segmented student-detail-tabs" role="tablist" aria-label="Detalle del estudiante">
+            <button type="button" role="tab" aria-selected={detailTab === 'history'} aria-pressed={detailTab === 'history'}
+              onClick={() => setDetailTab('history')}>
+              Historial académico
+            </button>
             <button
               type="button"
               role="tab"
@@ -186,6 +79,7 @@ function StudentDetailPanel({
           </div>
 
           <div className="student-detail-scroll stack">
+            {detailTab === 'history' && <StudentAcademicHistory studentId={student.id} submissions={overview.data.submissions} />}
             {detailTab === 'skills' && (
               !overview.data.skills.length ? (
                 <p className="muted">Aún no hay respuestas calificadas para calcular dominio por habilidad.</p>
@@ -304,8 +198,8 @@ function StudentDetailPanel({
                           </span>
                           <div className="actions">
                             <Badge status={group.status} />
-                            <ButtonLink to={examPath(group.assessment_id, 'refuerzo')} variant="plain">
-                              Ir a refuerzo
+                            <ButtonLink to={examPath(group.assessment_id, 'hallazgos')} variant="plain">
+                              Ver recomendación del grupo
                             </ButtonLink>
                           </div>
                         </li>
@@ -334,376 +228,140 @@ function StudentDetailPanel({
   )
 }
 
-export function Students() {
-  const courses = useCourses()
-  const courseList = courses.data ?? []
-  const [classId, setClassId] = useState('')
-  const activeCourse = courseList.find(item => item.id === classId) ?? courseList[0]
-  const currentCourseId = activeCourse?.id ?? ''
-
+function CourseStudents({ course }: { course: Course }) {
   const [tab, setTab] = useState<StudentsTab>('roster')
   const [search, setSearch] = useState('')
   const [showInactive, setShowInactive] = useState(true)
   const [selectedId, setSelectedId] = useState('')
-  const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none')
-  const [editingStudent, setEditingStudent] = useState<Student | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null)
-  const [deleteBlockedTarget, setDeleteBlockedTarget] = useState<Student | null>(null)
-  const [feedback, setFeedback] = useState('')
+  const students = useStudents(course.id)
+  const groups = useCourseGroups(course.id)
+  const assessments = useApi<Assessment[]>([...keys.assessments, course.id], `/assessments?class_id=${encodeURIComponent(course.id)}`)
 
-  const students = useStudents(currentCourseId)
-  const groups = useCourseGroups(currentCourseId)
-  const skills = useApi<Concept[]>(['skills'], '/skills')
-
-  const invalidations = [
-    keys.students(currentCourseId),
-    keys.courseGroups(currentCourseId),
-    ...(selectedId ? [keys.studentOverview(selectedId)] : []),
+  const needle = search.trim().toLocaleLowerCase()
+  const filteredStudents = (students.data ?? []).filter(student =>
+    (showInactive || student.active) &&
+    (student.display_name.toLocaleLowerCase().includes(needle) || student.id.toLocaleLowerCase().includes(needle)),
+  )
+  const selectedStudent = filteredStudents.find(student => student.id === selectedId)
+  const summary = [
+    { label: 'Estudiantes activos', value: students.data?.filter(student => student.active).length },
+    { label: 'Estudiantes inactivos', value: students.data?.filter(student => !student.active).length },
+    { label: 'Evaluaciones publicadas', value: assessments.data?.filter(exam => exam.status === 'published').length },
+    { label: 'Grupos de refuerzo', value: groups.data?.length },
   ]
-  const createStudent = useSave<Student>([keys.students(currentCourseId)])
-  const editStudent = useSave<Student>(invalidations)
-  const statusSave = useSave<Student>(invalidations)
-  const deleteSave = useSave(invalidations)
 
-  const filteredStudents = (students.data ?? []).filter(item => {
-    if (!showInactive && !item.active) return false
-    const needle = search.trim().toLocaleLowerCase()
-    if (!needle) return true
-    return item.display_name.toLocaleLowerCase().includes(needle) || item.id.toLocaleLowerCase().includes(needle)
-  })
-
-  useEffect(() => {
-    if (!filteredStudents.length) {
-      setSelectedId('')
-      return
-    }
-    if (!filteredStudents.some(item => item.id === selectedId)) {
-      setSelectedId(filteredStudents[0].id)
-    }
-  }, [currentCourseId, students.data, showInactive, search])
-
-  const selectedStudent = (students.data ?? []).find(item => item.id === selectedId) ?? null
-
-  function handleSelectStudent(studentId: string) {
+  function openGroupMember(studentId: string) {
+    setSearch('')
+    setShowInactive(true)
     setSelectedId(studentId)
     setTab('roster')
-    setFeedback('')
   }
 
-  function handleToggleStatus(student: Student) {
-    setFeedback('')
-    setDeleteBlockedTarget(null)
-    statusSave.mutate(
-      { path: `/students/${student.id}/status`, method: 'PATCH', data: { active: !student.active } },
-      {
-        onSuccess: updated => {
-          setFeedback(
-            updated.active
-              ? `${updated.display_name} volvió a estar activo.`
-              : `${updated.display_name} quedó desactivado conservando todo su historial.`
-          )
-        },
-      },
-    )
-  }
+  return <>
+    <section className="surface compact-toolbar">
+      <div className="segmented" role="tablist" aria-label="Vistas del curso">
+        <button type="button" role="tab" aria-selected={tab === 'roster'} aria-pressed={tab === 'roster'} onClick={() => setTab('roster')}>
+          <Icon name="user-circle" />Estudiantes y avance
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'groups'} aria-pressed={tab === 'groups'} onClick={() => setTab('groups')}>
+          <Icon name="users-three" />Grupos{groups.data ? ` (${groups.data.length})` : ''}
+        </button>
+      </div>
+      {tab === 'roster' && !selectedStudent && <div className="compact-toolbar-inputs">
+        <input type="search" aria-label="Buscar estudiante" value={search} placeholder="Buscar estudiante…"
+          onChange={event => setSearch(event.target.value)} />
+        <label className="check">
+          <input type="checkbox" checked={showInactive} onChange={event => setShowInactive(event.target.checked)} />
+          Mostrar inactivos
+        </label>
+      </div>}
+    </section>
+    <ErrorBox error={students.error ?? groups.error ?? assessments.error} />
 
-  function confirmDelete() {
-    if (!deleteTarget) return
-    const target = deleteTarget
-    setDeleteTarget(null)
-    setFeedback('')
-    deleteSave.mutate(
-      { path: `/students/${target.id}`, method: 'DELETE' },
-      {
-        onSuccess: () => {
-          setDeleteBlockedTarget(null)
-          setFeedback(`Se eliminó a ${target.display_name} del curso.`)
-          if (selectedId === target.id) setSelectedId('')
-        },
-        onError: () => {
-          setDeleteBlockedTarget(target)
-        },
-      },
-    )
-  }
+    {tab === 'roster' ? <div className={`students-layout${selectedStudent ? ' students-layout-detail' : ''}`}>
+      {!selectedStudent && <section className="surface students-roster-card">
+        <SectionTitle title="Nómina del curso"
+          detail={students.data ? `${filteredStudents.length} de ${students.data.length} estudiantes` : undefined} />
+        {students.isPending ? <Loading label="Cargando estudiantes…" /> : students.data && (
+          filteredStudents.length ? <ul className="student-list">
+            {filteredStudents.map(student => <li key={student.id}>
+              <button type="button" title={student.display_name} className={`student-item${!student.active ? ' inactive' : ''}`}
+                onClick={() => setSelectedId(student.id)}>
+                <span className="student-item-main">
+                  <span className="table-icon"><Icon name="user-circle" /></span>
+                  <span><strong>{student.display_name}</strong></span>
+                </span>
+                <Badge status={student.active ? 'active' : 'inactive'} />
+              </button>
+            </li>)}
+          </ul> : <Empty icon="user-circle" title={students.data.length ? 'Sin coincidencias' : 'Sin estudiantes en este curso'} />
+        )}
+      </section>}
 
-  return (
-    <div className="stack page-stack students-page">
-      <PageTitle
-        title="Estudiantes y grupos"
-        action={
-          tab === 'roster' && currentCourseId ? (
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={() => {
-                setEditingStudent(null)
-                setFormMode(formMode === 'create' ? 'none' : 'create')
-                setFeedback('')
-              }}
-            >
-              <Icon name="user-plus" />Nuevo estudiante
-            </button>
-          ) : undefined
-        }
-      />
-
-      <section className="surface compact-toolbar">
-        <div className="compact-toolbar-inputs">
-          <select
-            aria-label="Curso"
-            value={currentCourseId}
-            onChange={event => {
-              setClassId(event.target.value)
-              setSelectedId('')
-              setFormMode('none')
-              setFeedback('')
-            }}
-          >
-            {!courseList.length && <option value="">Sin cursos disponibles</option>}
-            {courseList.map(course => (
-              <option key={course.id} value={course.id}>{course.name}</option>
-            ))}
-          </select>
-          {tab === 'roster' && (
-            <input
-              type="search"
-              aria-label="Buscar estudiante"
-              value={search}
-              placeholder="Buscar estudiante…"
-              onChange={event => setSearch(event.target.value)}
-            />
-          )}
-        </div>
-
-        <div className="actions">
-          <div className="segmented" role="tablist" aria-label="Vistas de estudiantes">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'roster'}
-              aria-pressed={tab === 'roster'}
-              onClick={() => setTab('roster')}
-            >
-              <Icon name="user-circle" />Estudiantes y avance
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'groups'}
-              aria-pressed={tab === 'groups'}
-              onClick={() => setTab('groups')}
-            >
-              <Icon name="users-three" />Grupos ({groups.data?.length ?? 0})
-            </button>
+      {selectedStudent ? <StudentDetailPanel key={selectedStudent.id} student={selectedStudent} onBack={() => setSelectedId('')} /> :
+        <section className="surface padded stack course-overview">
+          <SectionTitle title="Vista general del curso" detail={course.name} />
+          <dl className="student-kpis">
+            {summary.map(({ label, value }) => <div className="question-card" key={label}>
+              <dt className="muted">{label}</dt><dd className="metric-amount">{value === undefined ? '—' : number.format(value)}</dd>
+            </div>)}
+          </dl>
+          {filteredStudents.length > 0 && <p className="muted">Selecciona un estudiante de la nómina para consultar su avance.</p>}
+        </section>}
+    </div> : groups.isPending ? <Loading label="Cargando grupos de refuerzo…" /> : groups.data && (
+      groups.data.length ? <div className="cards-grid students-groups-grid">
+        {groups.data.map(group => <article className="surface padded stack" key={group.id}>
+          <div className="row-between">
+            <div>
+              <small className="muted">{group.assessment_title}</small>
+              <h3>{group.label}</h3>
+              <small className="muted">Habilidad: {group.skill_name}</small>
+            </div>
+            <Badge status={group.status} />
           </div>
-          {tab === 'roster' && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={showInactive}
-                onChange={event => setShowInactive(event.target.checked)}
-              />
-              Inactivos
-            </label>
-          )}
-        </div>
+          <p className="muted">
+            {group.evidence_count} evidencia(s) · {group.members.length} estudiante(s) · {group.interventions_count} intervención(es)
+          </p>
+          <div className="actions">
+            {group.members.map(member => <button key={member.id} type="button" className="student-pill" onClick={() => openGroupMember(member.id)}>
+              <Icon name="user-circle" />{member.display_name}{!member.active && ' (inactivo)'}
+            </button>)}
+          </div>
+          <div className="actions">
+            <ButtonLink to={examPath(group.assessment_id, 'hallazgos')} variant="secondary" icon="magnifying-glass">
+              Ver hallazgos
+            </ButtonLink>
+            <ButtonLink to={examPath(group.assessment_id, 'hallazgos')} variant="plain" icon="lightbulb">
+              Ver recomendación del grupo
+            </ButtonLink>
+          </div>
+        </article>)}
+      </div> : <section className="surface">
+        <Empty icon="users-three" title="Aún no hay grupos de refuerzo en este curso" />
       </section>
+    )}
+  </>
+}
 
-      <ErrorBox error={courses.error ?? students.error ?? groups.error ?? statusSave.error ?? deleteSave.error} />
-      {deleteBlockedTarget && deleteSave.error && (
-        <div className="actions">
-          <button
-            type="button"
-            className="button button-secondary"
-            disabled={statusSave.isPending}
-            onClick={() => handleToggleStatus(deleteBlockedTarget)}
-          >
-            <Icon name="prohibit" />Desactivar a {deleteBlockedTarget.display_name} ahora
-          </button>
-        </div>
-      )}
-      {feedback && <Notice tone="success">{feedback}</Notice>}
+export function Students() {
+  const courses = useCourses()
+  const [classId, setClassId] = useState('')
+  const selectedCourse = courses.data?.find(course => course.id === classId)
+  const placeholder = courses.isPending ? 'Cargando cursos…' : courses.isError ? 'No se pudieron cargar los cursos'
+    : courses.data?.length ? 'Selecciona un curso' : 'Sin cursos disponibles'
 
-      {formMode === 'create' && currentCourseId && (
-        <StudentForm
-          title="Agregar estudiante al curso"
-          pending={createStudent.isPending}
-          error={createStudent.error}
-          submitLabel="Agregar estudiante"
-          onCancel={() => {
-            setFormMode('none')
-            createStudent.reset()
-          }}
-          onSubmit={data => {
-            createStudent.mutate(
-              { path: `/classes/${currentCourseId}/students`, data },
-              {
-                onSuccess: created => {
-                  setFormMode('none')
-                  setSelectedId(created.id)
-                  setFeedback(`Se agregó a ${created.display_name}.`)
-                },
-              },
-            )
-          }}
-        />
-      )}
-
-      {formMode === 'edit' && editingStudent && (
-        <StudentForm
-          key={editingStudent.id}
-          title={`Editar datos de ${editingStudent.display_name}`}
-          initial={editingStudent}
-          pending={editStudent.isPending}
-          error={editStudent.error}
-          submitLabel="Guardar cambios"
-          onCancel={() => {
-            setFormMode('none')
-            setEditingStudent(null)
-            editStudent.reset()
-          }}
-          onSubmit={data => {
-            editStudent.mutate(
-              { path: `/students/${editingStudent.id}`, method: 'PUT', data },
-              {
-                onSuccess: updated => {
-                  setFormMode('none')
-                  setEditingStudent(null)
-                  setFeedback(`Se actualizaron los datos de ${updated.display_name}.`)
-                },
-              },
-            )
-          }}
-        />
-      )}
-
-      {tab === 'roster' ? (
-        students.isPending ? (
-          <Loading label="Cargando estudiantes…" />
-        ) : !filteredStudents.length ? (
-          <section className="surface">
-            <Empty
-              icon="user-circle"
-              title="No hay estudiantes para mostrar"
-              detail="Agrega estudiantes al curso o ajusta el filtro de búsqueda."
-            />
-          </section>
-        ) : (
-          <div className="students-layout">
-            <section className="surface students-roster-card">
-              <SectionTitle
-                title="Nómina del curso"
-                detail={`${filteredStudents.length} estudiante(s)`}
-              />
-              <ul className="student-list">
-                {filteredStudents.map(student => (
-                  <li key={student.id}>
-                    <button
-                      type="button"
-                      title={student.display_name}
-                      className={`student-item ${selectedId === student.id ? 'selected' : ''} ${!student.active ? 'inactive' : ''}`}
-                      onClick={() => setSelectedId(student.id)}
-                    >
-                      <span className="student-item-main">
-                        <span className="table-icon"><Icon name="user-circle" /></span>
-                        <span>
-                          <strong>{student.display_name}</strong>
-                          <small>{student.id}</small>
-                        </span>
-                      </span>
-                      <Badge status={student.active ? 'active' : 'inactive'} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            {selectedStudent ? (
-              <StudentDetailPanel
-                key={selectedStudent.id}
-                student={selectedStudent}
-                statusPending={statusSave.isPending}
-                onEdit={student => {
-                  setEditingStudent(student)
-                  setFormMode('edit')
-                }}
-                onToggleStatus={handleToggleStatus}
-                onRequestDelete={student => setDeleteTarget(student)}
-              />
-            ) : (
-              <section className="surface">
-                <Empty icon="user-circle" title="Selecciona un estudiante" detail="Elige un nombre de la lista para ver su avance." />
-              </section>
-            )}
-          </div>
-        )
-      ) : groups.isPending ? (
-        <Loading label="Consultando grupos por deficiencia…" />
-      ) : !groups.data?.length ? (
-        <section className="surface padded stack">
-          <Empty
-            icon="users-three"
-            title="Aún no hay grupos por deficiencia en este curso"
-            detail="Los grupos se crean automáticamente cuando 2 o más estudiantes comparten una dificultad en una evaluación o cuando el docente valida hallazgos."
-            action={<ButtonLink to="/evaluaciones" variant="secondary">Ir a evaluaciones</ButtonLink>}
-          />
-        </section>
-      ) : (
-        <div className="cards-grid students-groups-grid">
-          {groups.data.map(group => (
-            <article className="surface padded stack" key={group.id}>
-              <div className="row-between">
-                <div>
-                  <small className="muted">{group.assessment_title}</small>
-                  <h3>{group.label}</h3>
-                  <small className="muted">
-                    Habilidad: {skills.data?.find(s => s.id === group.skill_id)?.name ?? group.skill_name}
-                  </small>
-                </div>
-                <Badge status={group.status} />
-              </div>
-              <p className="muted">
-                {group.evidence_count} evidencia(s) · {group.members.length} estudiante(s) · {group.interventions_count} intervención(es)
-              </p>
-              <div className="actions">
-                {group.members.map(member => (
-                  <button
-                    key={member.id}
-                    type="button"
-                    className="student-pill"
-                    onClick={() => handleSelectStudent(member.id)}
-                  >
-                    <Icon name="user-circle" />
-                    {member.display_name}
-                    {!member.active && ' (inactivo)'}
-                  </button>
-                ))}
-              </div>
-              <div className="actions">
-                <ButtonLink to={examPath(group.assessment_id, 'hallazgos')} variant="secondary" icon="magnifying-glass">
-                  Ver hallazgos
-                </ButtonLink>
-                <ButtonLink to={examPath(group.assessment_id, 'refuerzo')} variant="plain" icon="lightbulb">
-                  Ver refuerzo
-                </ButtonLink>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-
-      {deleteTarget && (
-        <ConfirmDialog
-          open
-          danger
-          title="Eliminar estudiante"
-          message={`¿Quieres eliminar a ${deleteTarget.display_name}? Si ya tiene entregas o historial, se te pedirá desactivarlo para no perder sus evidencias.`}
-          confirmLabel="Eliminar estudiante"
-          close={() => setDeleteTarget(null)}
-          confirm={confirmDelete}
-        />
-      )}
-    </div>
-  )
+  return <div className="stack page-stack students-page">
+    <PageTitle title="Estudiantes y grupos" />
+    <section className="surface compact-toolbar">
+      <div className="compact-toolbar-inputs">
+        <select aria-label="Curso" value={selectedCourse?.id ?? ''} disabled={!courses.data?.length}
+          onChange={event => setClassId(event.target.value)}>
+          <option value="">{placeholder}</option>
+          {courses.data?.map(course => <option key={course.id} value={course.id}>{course.name}</option>)}
+        </select>
+      </div>
+    </section>
+    <ErrorBox error={courses.error} />
+    {selectedCourse && <CourseStudents key={selectedCourse.id} course={selectedCourse} />}
+  </div>
 }

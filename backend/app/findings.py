@@ -8,13 +8,16 @@ from dataclasses import asdict
 from sqlalchemy import delete, select
 
 from . import provider
-from .grading import Grade, lines
+from .grading import MATH_ERRORS, Grade, lines, normalize_math_notation, polynomial
 from .models import Analysis, Concept, ConceptRelation, Finding, Question
 from .schemas import FindingProposal
 
 
 logger = logging.getLogger(__name__)
 FRACTION_SUM = re.compile(r"^(\d+)/(\d+)\+(\d+)/(\d+)=(\d+)/(\d+)$")
+PERFECT_SQUARE_SKILL = "trinomio_cuadrado_perfecto"
+CONJUGATE_PRODUCT = re.compile(r"\(x[+-]\d+(?:\.\d+)?\)\*?\(x[+-]\d+(?:\.\d+)?\)")
+FINDING_ERROR_CATEGORIES = {"resultado_no_equivalente", "procedimiento_incompleto"}
 
 
 def general_math_fallback(question, text):
@@ -40,6 +43,43 @@ def general_math_fallback(question, text):
     )
 
 
+def perfect_square_finding(question, text, error_category):
+    if question.skill not in {"general", PERFECT_SQUARE_SKILL}:
+        return None
+    if question.skill == "general" and not re.search(r"\bfactori[zs]|trinomio cuadrado perfecto", question.statement, re.I):
+        return None
+    try:
+        target = polynomial(question.rubric.get("problem", ""))
+        expected = polynomial(question.expected_answer)
+    except MATH_ERRORS:
+        return None
+    middle_term = target.nth(1)
+    if target.degree() != 2 or not middle_term or target != expected or middle_term**2 != 4 * target.nth(2) * target.nth(0):
+        return None
+
+    step = lines(text)[-1]
+    confidence = 0.65
+    if error_category == "procedimiento_incompleto":
+        issue = ("La respuesta final coincide con la esperada. La rúbrica dejó pasos del procedimiento sin comprobar. "
+                 "Pide que explique cómo reconoció el término central y cómo obtuvo los factores.")
+    else:
+        issue = ("La respuesta final no reproduce el trinomio al desarrollarla. "
+                 "Conviene comprobar los factores expandiendo el producto y comparando sus términos con el original.")
+        if CONJUGATE_PRODUCT.fullmatch(normalize_math_notation(step)):
+            try:
+                submitted = polynomial(step)
+            except MATH_ERRORS:
+                submitted = None
+            if submitted is not None and submitted.degree() == 2 and submitted.nth(1) == 0:
+                expansion = str(submitted.as_expr()).replace("**", "^")
+                issue = (f"Los factores escritos son conjugados. Su producto es {expansion} y elimina "
+                         f"el término central {middle_term}x del trinomio. Conviene practicar la diferencia "
+                         "entre el cuadrado de un binomio y un producto de conjugados.")
+                confidence = 0.95
+    return FindingProposal(question_id=question.id, concept_id=PERFECT_SQUARE_SKILL, step=step,
+                           observed_issue=issue, confidence=confidence, finding_type="expected_skill_gap")
+
+
 def _local_rule_proposals(observations, targets, catalog):
     proposals = []
     for question, text, result in observations:
@@ -53,10 +93,6 @@ def _local_rule_proposals(observations, targets, catalog):
                                 f"Revisa la estrategia aplicada en esta habilidad ({target.name})."),
                 confidence=0.65, finding_type="expected_skill_gap",
             ))
-        elif question.skill == "general":
-            fallback = general_math_fallback(question, text)
-            if fallback:
-                proposals.append(fallback)
         for step in lines(text):
             match = FRACTION_SUM.fullmatch(step.replace(" ", ""))
             if not match or "fracciones_equivalentes" not in allowed:
@@ -70,9 +106,9 @@ def _local_rule_proposals(observations, targets, catalog):
     return proposals
 
 
-def extra_candidates(settings, session, observations):
+def extra_candidates(settings, session, observations, *, local_only=False):
     observations = [(q, text, result) for q, text, result in observations
-                    if not result.review_required and result.error_category and lines(text)]
+                    if not result.review_required and result.error_category in FINDING_ERROR_CATEGORIES and lines(text)]
     target_ids = {q.skill for q, _, _ in observations}
     if not target_ids:
         return {}
@@ -98,12 +134,21 @@ def extra_candidates(settings, session, observations):
                     catalog[question.skill].setdefault(concept.id, ("catalog_candidate", concept))
 
     proposals = []
-    use_local_only = settings.demo_mock_ai and (settings.app_env == "test" or not settings.has_text_ai)
+    remaining = []
+    for question, text, result in observations:
+        finding = perfect_square_finding(question, text, result.error_category)
+        if finding is None and question.skill == "general" and result.error_category == "resultado_no_equivalente":
+            finding = general_math_fallback(question, text)
+        if finding is not None and finding.concept_id in catalog[question.skill]:
+            proposals.append(finding)
+        else:
+            remaining.append((question, text, result))
+    use_local_only = local_only or (settings.demo_mock_ai and (settings.app_env == "test" or not settings.has_text_ai))
     if use_local_only:
-        proposals = _local_rule_proposals(observations, targets, catalog)
+        proposals.extend(_local_rule_proposals(remaining, targets, catalog))
     else:
         payload = []
-        for question, text, result in observations:
+        for question, text, result in remaining:
             allowed = catalog[question.skill]
             payload.append({
                 "question_id": str(question.id), "question": question.statement,
@@ -122,10 +167,10 @@ def extra_candidates(settings, session, observations):
             })
         if payload:
             try:
-                proposals = provider.hypothesize(settings, payload).findings
+                proposals.extend(provider.hypothesize(settings, payload).findings)
             except (httpx.HTTPError, ValueError, RuntimeError) as exc:
                 logger.warning("Cola de IA no disponible; usando reglas locales (%s)", type(exc).__name__)
-                proposals = _local_rule_proposals(observations, targets, catalog)
+                proposals.extend(_local_rule_proposals(remaining, targets, catalog))
 
     validated = defaultdict(dict)
     evidence = {q.id: (q.skill, lines(text)) for q, text, _ in observations}
@@ -151,17 +196,6 @@ def extra_candidates(settings, session, observations):
             "confidence": proposal.confidence,
             "verification_activity": concept.activity,
         }
-    for question, text, _ in observations:
-        if question.skill == "general" and not validated[question.id]:
-            fallback = general_math_fallback(question, text)
-            if fallback and fallback.concept_id in catalog[question.skill]:
-                _, concept = catalog[question.skill][fallback.concept_id]
-                validated[question.id][(concept.id, fallback.step)] = {
-                    "finding_type": "expected_skill_gap", "concept_id": concept.id,
-                    "step": fallback.step, "observed_issue": fallback.observed_issue,
-                    "relationship": None, "confidence": fallback.confidence,
-                    "verification_activity": concept.activity,
-                }
     return {question_id: list(items.values()) for question_id, items in validated.items()}
 
 
@@ -170,16 +204,18 @@ def replace_findings(session, analysis: Analysis, question: Question, result: Gr
     if result.review_required:
         return
     expected = [item for item in additional if item["finding_type"] == "expected_skill_gap"]
-    if (question.skill != "general" and
-            result.error_category in {"resultado_no_equivalente", "procedimiento_incompleto"} and not expected):
+    if result.error_category in FINDING_ERROR_CATEGORIES and not expected:
         concept = session.get(Concept, question.skill)
         observed_steps = lines(analysis.corrected_text or analysis.recognized_text)
         if concept and observed_steps:
+            if result.error_category == "procedimiento_incompleto":
+                issue = "El resultado coincide con la solución. Hay pasos de la rúbrica que quedaron sin comprobar."
+            else:
+                issue = "El resultado no coincide con la solución esperada. La causa específica queda por confirmar."
             expected = [{
                 "finding_type": "expected_skill_gap", "concept_id": question.skill,
                 "step": observed_steps[-1],
-                "observed_issue": ("La respuesta no coincide con la solución esperada. "
-                                   "El análisis no pudo identificar una causa más específica."),
+                "observed_issue": issue,
                 "relationship": None, "confidence": None,
                 "verification_activity": concept.activity,
             }]

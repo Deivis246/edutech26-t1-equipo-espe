@@ -1,10 +1,15 @@
 import argparse
+from datetime import date
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
 
 from backend.app.config import get_settings
 from backend.app.database import database
-from backend.app.models import Assessment, Base, Concept, ConceptRelation, Course, Question, Student
+from backend.app.models import (
+    DEMO_TEACHER_ID, Assessment, Base, Concept, ConceptRelation, Course, Question, Student, StudentActivityGrade,
+    TeacherProfile,
+)
 
 
 COURSE_ID = "mat-sec-demo"
@@ -14,6 +19,19 @@ DEMO_STUDENTS = (
     ("Sofía", "Valentina", "Ortega", "Ríos"),
     ("Mateo", "Sebastián", "Almeida", "Viteri"),
     ("Camila", "Fernanda", "Torres", "Mena"),
+)
+
+DEMO_ACTIVITIES = (
+    (3, "Deber de operaciones con enteros", "homework", 10, (7, 6, 8, 5, 8)),
+    (5, "Práctica de fracciones equivalentes", "classwork", 20, (13, 14, 16, 11, 17)),
+    (8, "Deber de suma de fracciones", "homework", 10, (7.5, 6.5, 9, 6, 8)),
+    (10, "Taller de términos semejantes", "classwork", 5, (3.5, 4, 4.5, 3.5, 4)),
+    (13, "Deber de propiedad distributiva", "homework", 20, (16, 15, 18, 13, 17)),
+    (16, "Modelado de un presupuesto", "project", 10, (8, 7, 9, 6.5, 9.5)),
+    (18, "Taller de ecuaciones de primer grado", "classwork", 20, (17, 16, 17, 14, 18)),
+    (21, "Deber de verificación de soluciones", "homework", 10, (9, 8, 8.5, 7, 9)),
+    (24, "Proyecto de problemas cotidianos", "project", 100, (88, 79, 94, 74, 92)),
+    (26, "Actividad de cierre de álgebra", "classwork", 20, (18, 17, 19, 15, 19)),
 )
 
 CONCEPTS = [
@@ -33,6 +51,10 @@ CONCEPTS = [
     ("propiedad_distributiva", "Propiedad distributiva", "Multiplicar cada término dentro del paréntesis.",
      "Desarrolla tres productos con paréntesis y subraya todos los términos multiplicados.",
      ["Multiplica solo el primer término del paréntesis."]),
+    ("trinomio_cuadrado_perfecto", "Factorización de trinomios cuadrados perfectos",
+     "Reconocer el término central de un cuadrado de binomio y comprobar los factores multiplicándolos.",
+     "Desarrolla (x+3)² y (x+3)(x−3). Compara el término central y el signo del término independiente con x²+6x+9.",
+     ["Usa factores conjugados y pierde el término central.", "No comprueba la factorización al expandir el producto."]),
     ("traduccion_algebraica", "Traducción verbal-algebraica", "Representar relaciones verbales con ecuaciones.",
      "Escribe una ecuación para tres enunciados y explica qué representa cada término.",
      ["Confunde el orden de las operaciones al traducir."]),
@@ -52,6 +74,7 @@ RELATIONS = [
     ("suma_fracciones", "fracciones_equivalentes"),
     ("ecuaciones_primer_grado", "sentido_igualdad"),
     ("propiedad_distributiva", "multiplicacion"),
+    ("trinomio_cuadrado_perfecto", "propiedad_distributiva"),
     ("traduccion_algebraica", "ecuaciones_primer_grado"),
 ]
 
@@ -67,6 +90,29 @@ QUESTIONS = [
 ]
 
 
+def seed_activity_grades(session):
+    student_ids = tuple(f"est-{index:02d}" for index in range(1, len(DEMO_STUDENTS) + 1))
+    course_students = set(session.scalars(select(Student.id).where(
+        Student.class_id == COURSE_ID, Student.id.in_(student_ids)
+    )))
+    grades = []
+    for day, title, kind, max_score, scores in DEMO_ACTIVITIES:
+        activity_date = date(2026, 11, day)
+        for student_id, score in zip(student_ids, scores, strict=True):
+            if student_id not in course_students:
+                continue
+            grade_id = uuid5(NAMESPACE_URL, f"fallaraiz:demo:actividad:{student_id}:{activity_date}")
+            grades.append(StudentActivityGrade(
+                id=grade_id, student_id=student_id, title=title, kind=kind, activity_date=activity_date,
+                score=score, max_score=max_score, is_demo=True,
+            ))
+    if grades:
+        existing_ids = set(session.scalars(select(StudentActivityGrade.id).where(
+            StudentActivityGrade.id.in_([grade.id for grade in grades])
+        )))
+        session.add_all(grade for grade in grades if grade.id not in existing_ids)
+
+
 def seed_concepts(session):
     for concept_id, name, description, activity, errors in CONCEPTS:
         if not session.get(Concept, concept_id):
@@ -79,10 +125,20 @@ def seed_concepts(session):
 
 
 def seed(session):
+    if session.get(TeacherProfile, DEMO_TEACHER_ID) is None:
+        session.add(TeacherProfile(
+            id=DEMO_TEACHER_ID,
+            display_name="Valeria Andrade Molina",
+            role="Docente de Matemáticas",
+            institution="Colegio Aula Horizonte",
+            department="Matemáticas · Secundaria",
+            email="valeria.andrade@example.org",
+            phone_extension="204",
+        ))
     seed_concepts(session)
     if not session.get(Course, COURSE_ID):
         session.add(Course(id=COURSE_ID, name="Matemáticas de secundaria · Demo",
-                           subject="Matemáticas", teacher_id="docente-demo"))
+                           subject="Matemáticas", teacher_id=DEMO_TEACHER_ID))
     session.flush()
     for index, names in enumerate(DEMO_STUDENTS, 1):
         student_id = f"est-{index:02d}"
@@ -114,6 +170,7 @@ def seed(session):
                                      rubric={"steps": ["Comprueba el resultado y muestra el procedimiento."],
                                              "partial_credit": False, "criteria": []}))
         ids.append(assessment.id)
+    seed_activity_grades(session)
     return ids
 
 
@@ -135,6 +192,9 @@ def main():
         )
         session.connection().exec_driver_sql(
             "ALTER TABLE submissions ALTER COLUMN file_ref TYPE VARCHAR(500)"
+        )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE recommendations ADD COLUMN IF NOT EXISTS study_meta JSON"
         )
         for column in ("nombre1", "nombre2", "apellido1", "apellido2"):
             session.connection().exec_driver_sql(

@@ -6,16 +6,20 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from sqlalchemy import delete, select
 
+from . import provider
 from .assessments import Config, DB, get_or_404
 from .database import database
+from .findings import FINDING_ERROR_CATEGORIES, extra_candidates, replace_findings
+from .grading import Grade, lines
 from .models import (
-    Analysis, Assessment, Concept, Finding, Group, GroupMember, Intervention, Recommendation, Submission, now,
+    Analysis, Assessment, Concept, Finding, Group, GroupMember, Intervention, Question, Recommendation, Submission, now,
 )
 from .processing import n8n_dispatch
 from .schemas import (
     DiagnosisView, FindingDecision, FindingEvidence, FindingView, GroupDecision, GroupView, InterventionInput,
     InterventionView, RecommendationEdit, RecommendationView,
 )
+from .study_resources import resource_search, resources_for
 
 
 router = APIRouter(tags=["diagnóstico y refuerzo"])
@@ -31,7 +35,7 @@ def finding_rows(db, assessment_id, *, eligible=False):
     )
     if eligible:
         query = query.where(
-            Finding.status != "rejected", Analysis.review_required.is_(False),
+            Finding.status != "rejected", Finding.concept_id != "general", Analysis.review_required.is_(False),
             ((Finding.status == "accepted") | (Finding.confidence >= AUTO_GROUP_CONFIDENCE)),
         )
     return db.execute(query.order_by(Finding.finding_type, Submission.student_id, Finding.id)).all()
@@ -41,9 +45,10 @@ def finding_view(finding, analysis, submission, concept):
     return FindingView(
         id=finding.id, analysis_id=finding.analysis_id, student_id=submission.student_id,
         finding_type=finding.finding_type, concept_id=finding.concept_id,
-        label=f"Posible dificultad: {concept.name}",
+        label="Causa por confirmar" if concept.id == "general" else f"Posible dificultad: {concept.name}",
         evidence=FindingEvidence(question_id=analysis.question_id, step=finding.step,
                                  observed_issue=finding.observed_issue),
+        resources=resources_for(concept.id),
         relationship=finding.relationship, confidence=finding.confidence,
         verification_activity=finding.verification_activity, status=finding.status,
         teacher_note=finding.teacher_note, decided_at=finding.decided_at,
@@ -148,6 +153,44 @@ def diagnosis(id: UUID, db: DB):
     return {"assessment_id": id, "findings": findings, "groups": groups, "skills": dict(summary)}
 
 
+@router.post("/assessments/{id}/diagnosis/refresh", response_model=DiagnosisView)
+def refresh_diagnosis(id: UUID, db: DB, settings: Config):
+    get_or_404(db, Assessment, id, lock=True)
+    has_findings = select(Finding.id).where(Finding.analysis_id == Analysis.id).exists()
+    rows = db.execute(
+        select(Analysis, Question).join(Submission, Submission.id == Analysis.submission_id)
+        .join(Question, Question.id == Analysis.question_id)
+        .where(
+            Submission.assessment_id == id,
+            Submission.processing_status.in_(("completed", "needs_review")),
+            Analysis.rubric_version == Question.rubric_version,
+            Analysis.review_required.is_(False),
+            Analysis.score < Analysis.max_score,
+            Analysis.error_category.in_(FINDING_ERROR_CATEGORIES),
+            ~has_findings,
+        )
+        .order_by(Submission.id, Question.position)
+        .with_for_update(of=Submission)
+    ).all()
+
+    observations_by_submission = defaultdict(list)
+    for analysis, question in rows:
+        text = analysis.corrected_text if analysis.corrected_text is not None else analysis.recognized_text
+        if lines(text):
+            result = Grade(analysis.score, False, analysis.evidence, analysis.error_category, [])
+            observations_by_submission[analysis.submission_id].append((analysis, question, text, result))
+    for observations in observations_by_submission.values():
+        proposals = extra_candidates(settings, db, [(q, text, result) for _, q, text, result in observations],
+                                     local_only=True)
+        for analysis, question, _, result in observations:
+            replace_findings(db, analysis, question, result, proposals.get(question.id, []))
+    if observations_by_submission:
+        db.flush()
+        sync_groups(db, id)
+        db.commit()
+    return diagnosis(id, db)
+
+
 @router.patch("/groups/{id}/decision", response_model=GroupView)
 def decide_group(id: UUID, payload: GroupDecision, db: DB):
     group = get_or_404(db, Group, id)
@@ -176,32 +219,100 @@ def decide_group(id: UUID, payload: GroupDecision, db: DB):
     return group_view(db, group, evidence)
 
 
-def recommendation_view(item, group):
-    return RecommendationView(id=item.id, group_id=item.group_id, skill=group.skill_id, title=item.title,
-                              objective=item.objective, activity=item.activity, rationale=item.rationale,
+def can_regenerate(item, concept):
+    if item.status != "proposed":
+        return False
+    if item.study_meta:
+        return item.study_meta.get("source") == "local"
+    return (item.title == f"Práctica guiada: {concept.name}" and item.activity == concept.activity
+            and item.objective == concept.description and item.rationale.startswith("Grupo sugerido por "))
+
+
+def recommendation_view(db, item, group, *, concept=None, evidence=None):
+    concept = concept if concept is not None else db.get(Concept, group.skill_id)
+    if evidence is None:
+        evidence = findings_by_concept(db, group.assessment_id)[group.skill_id]
+    members = set(group_members(db, group.id))
+    observations = {}
+    for finding, analysis, submission, _ in evidence:
+        if submission.student_id not in members:
+            continue
+        key = (finding.observed_issue, finding.step)
+        if key not in observations:
+            observations[key] = FindingEvidence(question_id=analysis.question_id, step=finding.step,
+                                                observed_issue=finding.observed_issue)
+        if len(observations) == 3:
+            break
+    meta = item.study_meta or {}
+    source = meta.get("source", "legacy")
+    resources = resources_for(group.skill_id)
+    suggested_kind = meta.get("resource_kind")
+    if suggested_kind and not any(resource.kind == suggested_kind for resource in resources):
+        resources.insert(0, resource_search(suggested_kind, meta["resource_query"]))
+    return RecommendationView(id=item.id, group_id=item.group_id, skill=group.skill_id,
+                              topic=item.title if source in {"gemini", "teacher"} else concept.name,
+                              title=item.title, objective=item.objective, activity=item.activity, rationale=item.rationale,
+                              evidence=list(observations.values()), resources=resources, source=source,
+                              can_regenerate=can_regenerate(item, concept),
                               status=item.status, requires_teacher_approval=item.status == "proposed")
 
 
+def recommendation_contexts(db, assessment):
+    findings = findings_by_concept(db, assessment.id)
+    rows = db.execute(select(Group, Concept, Recommendation).join(Concept, Concept.id == Group.skill_id)
+                      .outerjoin(Recommendation, Recommendation.group_id == Group.id)
+                      .where(Group.assessment_id == assessment.id, Group.status == "approved")).all()
+    for group, concept, existing in rows:
+        if existing is not None and not can_regenerate(existing, concept):
+            continue
+        members = set(group_members(db, group.id))
+        relevant = [row for row in findings[group.skill_id] if row[2].student_id in members]
+        if not members or {row[2].student_id for row in relevant} != members:
+            continue
+        issues = list(dict.fromkeys(row[0].observed_issue for row in relevant))[:4]
+        context = {
+            "materia": assessment.subject, "tema_evaluado": assessment.topic, "subtema": assessment.subtopic,
+            "nivel": assessment.level, "habilidad": concept.name, "descripcion_habilidad": concept.description,
+            "errores_observados": [issue[:500] for issue in issues],
+        }
+        yield group.id, concept, existing, context
+
+
 def generate_recommendations(settings, assessment_id):
-    with database(settings).begin() as db:
-        get_or_404(db, Assessment, assessment_id, lock=True)
-        findings = findings_by_concept(db, assessment_id)
-        rows = db.execute(select(Group, Concept).join(Concept, Concept.id == Group.skill_id).where(
-            Group.assessment_id == assessment_id, Group.status == "approved",
-        ))
-        for group, concept in rows:
-            if db.scalar(select(Recommendation.id).where(Recommendation.group_id == group.id)):
+    factory = database(settings)
+    with factory() as db:
+        assessment = get_or_404(db, Assessment, assessment_id)
+        pending = {group_id: context for group_id, _, _, context in recommendation_contexts(db, assessment)}
+    drafts = {}
+    if settings.has_text_ai and settings.app_env != "test":
+        for group_id, context in pending.items():
+            try:
+                drafts[group_id] = provider.recommend_study(settings, context)
+            except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+                logger.warning("La cadena de proveedores no generó el refuerzo (%s); se usará una guía local.", type(exc).__name__)
+                break
+
+    with factory.begin() as db:
+        assessment = get_or_404(db, Assessment, assessment_id, lock=True)
+        for group_id, concept, existing, context in recommendation_contexts(db, assessment):
+            if pending.get(group_id) != context:
                 continue
-            members = set(group_members(db, group.id))
-            relevant = [row for row in findings[group.skill_id] if row[2].student_id in members]
-            if not members or {row[2].student_id for row in relevant} != members:
+            draft = drafts.get(group_id)
+            if draft is None and existing and (existing.study_meta or {}).get("source") == "local":
                 continue
-            db.add(Recommendation(
-                group_id=group.id, title=f"Práctica guiada: {concept.name}",
-                objective=concept.description, activity=concept.activity,
-                rationale=f"Grupo sugerido por {len(relevant)} evidencia(s) de {len(members)} estudiante(s) con la misma dificultad. Aprobado por el docente.",
-                status="proposed",
-            ))
+            item = existing if existing is not None else Recommendation(group_id=group_id, status="proposed")
+            if draft is not None:
+                advice, source = draft
+                item.title, item.objective, item.rationale, item.activity = advice.topic, advice.objective, advice.rationale, advice.activity
+                item.study_meta = {"source": source, "resource_kind": advice.resource_kind, "resource_query": advice.resource_query}
+            else:
+                item.title = f"Refuerzo de {concept.name.lower()}"
+                item.objective = concept.description
+                item.rationale = context["errores_observados"][0]
+                item.activity = ("Empieza por un video, una lección o un curso del tema. Fíjate en cómo explica el paso "
+                                 "señalado y comprueba lo aprendido con un ejemplo diferente.")
+                item.study_meta = {"source": "local", "resource_kind": "lesson", "resource_query": concept.name}
+            db.add(item)
         db.flush()
         return list_recommendations(assessment_id, db)
 
@@ -227,9 +338,12 @@ def request_recommendations(id: UUID, db: DB, settings: Config, tasks: Backgroun
 @router.get("/assessments/{id}/recommendations", response_model=list[RecommendationView])
 def list_recommendations(id: UUID, db: DB):
     get_or_404(db, Assessment, id)
-    rows = db.execute(select(Recommendation, Group).join(Group, Group.id == Recommendation.group_id)
+    rows = db.execute(select(Recommendation, Group, Concept).join(Group, Group.id == Recommendation.group_id)
+                      .join(Concept, Concept.id == Group.skill_id)
                       .where(Group.assessment_id == id).order_by(Group.skill_id))
-    return [recommendation_view(item, group) for item, group in rows]
+    evidence = findings_by_concept(db, id)
+    return [recommendation_view(db, item, group, concept=concept, evidence=evidence[group.skill_id])
+            for item, group, concept in rows]
 
 
 def recommendation_for_update(id, db):
@@ -248,7 +362,7 @@ def approve_recommendation(id: UUID, db: DB):
         raise HTTPException(409, "Se requiere un grupo aprobado y una recomendación vigente.")
     item.status = "approved"
     db.commit()
-    return recommendation_view(item, group)
+    return recommendation_view(db, item, group)
 
 
 @router.put("/recommendations/{id}", response_model=RecommendationView)
@@ -258,9 +372,10 @@ def edit_recommendation(id: UUID, payload: RecommendationEdit, db: DB):
         raise HTTPException(409, "Aprueba el grupo antes de editar el refuerzo.")
     for key, value in payload.model_dump().items():
         setattr(item, key, value)
+    item.study_meta = {**(item.study_meta or {}), "source": "teacher"}
     item.status = "proposed"
     db.commit()
-    return recommendation_view(item, group)
+    return recommendation_view(db, item, group)
 
 
 @router.post("/recommendations/{id}/reject", response_model=RecommendationView)
@@ -268,7 +383,7 @@ def reject_recommendation(id: UUID, db: DB):
     item, group = recommendation_for_update(id, db)
     item.status = "rejected"
     db.commit()
-    return recommendation_view(item, group)
+    return recommendation_view(db, item, group)
 
 
 @router.post("/interventions", response_model=InterventionView, status_code=201)

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     n8n_webhook_token: SecretStr | None = None
     ai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
-    gemini_fallback_models: str = "gemini-2.5-flash,gemini-2.5-flash-lite"
+    gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-2.5-flash,gemini-2.5-flash-lite"
     xai_api_key: SecretStr | None = None
     xai_text_model: str = "grok-3-mini"
     groq_api_key: SecretStr | None = None

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { keys, useApi, useAssessments, useCourses, useSave, useStudents, useSubmissions } from '../api'
-import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, PageTitle, SectionTitle, dateLabel, examPath, studentName } from '../components'
-import type { Assessment, Course, Diagnosis } from '../types'
+import { Badge, ButtonLink, ConfirmDialog, Empty, ErrorBox, Field, Icon, Loading, Notice, PageTitle, SectionTitle, dateLabel, examPath, studentName } from '../components'
+import { StudentForm } from '../student-form'
+import { StudentActivityGrades } from '../student-activity-grades'
+import type { Assessment, Course, Diagnosis, Student } from '../types'
 
 function CourseSelect({ courses, value, onChange, all = false }: {
   courses: Course[]; value: string; onChange: (value: string) => void; all?: boolean
@@ -163,133 +165,210 @@ export function Assessments() {
   </div>
 }
 
-function CourseDetailPanel({ course, assessments }: { course: Course; assessments: Assessment[] }) {
+function CourseDetailPanel({ course, pending, onEdit, onDelete }: {
+  course: Course; pending: boolean; onEdit: () => void; onDelete: () => void
+}) {
   const students = useStudents(course.id)
-  const [tab, setTab] = useState<'students' | 'exams'>('students')
-  const [addingStudent, setAddingStudent] = useState(false)
-  const save = useSave([keys.students(course.id)])
-  const courseExams = assessments.filter(exam => exam.class_id === course.id)
+  const [editor, setEditor] = useState<'create' | Student | null>(null)
+  const [gradeStudent, setGradeStudent] = useState<Student | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null)
+  const [feedback, setFeedback] = useState('')
+  const save = useSave([keys.students(course.id), keys.courseGroups(course.id), ['student-overview']])
+  const editing = editor && editor !== 'create' ? editor : undefined
+  const busy = pending || save.isPending
 
-  function addStudent(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = event.currentTarget
-    const fields = new FormData(form)
-    const data = Object.fromEntries(['nombre1', 'nombre2', 'apellido1', 'apellido2']
-      .map(name => [name, String(fields.get(name) ?? '').trim()]))
-    save.mutate({ path: `/classes/${course.id}/students`, data }, {
-      onSuccess: () => { form.reset(); setAddingStudent(false) },
+  function openEditor(next: typeof editor) {
+    save.reset()
+    setFeedback('')
+    setEditor(next)
+  }
+
+  function confirmDelete() {
+    if (!deleteTarget) return
+    const student = deleteTarget
+    setDeleteTarget(null)
+    setFeedback('')
+    save.mutate({ path: `/students/${student.id}`, method: 'DELETE' }, {
+      onSuccess: () => setFeedback(`Se eliminó a ${student.display_name} del curso.`),
     })
   }
+
+  function toggleStatus(student: Student) {
+    setFeedback('')
+    save.mutate({
+      path: `/students/${student.id}/status`, method: 'PATCH', data: { active: !student.active },
+    }, {
+      onSuccess: () => setFeedback(`${student.display_name} quedó ${student.active ? 'inactivo' : 'activo'} en el curso.`),
+    })
+  }
+
+  if (gradeStudent) return <StudentActivityGrades student={gradeStudent} onBack={() => setGradeStudent(null)} />
 
   return <section className="surface">
     <SectionTitle title={course.name} detail={course.subject}
       action={<div className="actions">
-        <ButtonLink to={`/evaluaciones/nueva?curso=${encodeURIComponent(course.id)}`} icon="plus" variant="primary">Nueva evaluación</ButtonLink>
-        {tab === 'students' && !addingStudent && (
-          <button type="button" className="button button-secondary" onClick={() => setAddingStudent(true)}>
-            <Icon name="user-plus" />Añadir estudiante
-          </button>
-        )}
+        <button type="button" className="button button-secondary" disabled={busy || !!editor} onClick={onEdit}>
+          <Icon name="pencil-simple" />Editar curso
+        </button>
+        <button type="button" className="button button-danger" disabled={busy || !!editor} onClick={onDelete}>
+          <Icon name="trash" />Eliminar curso
+        </button>
       </div>} />
     <div className="compact-toolbar">
-      <div className="segmented" role="tablist" aria-label="Contenido del curso">
-        <button type="button" role="tab" aria-selected={tab === 'students'} aria-pressed={tab === 'students'} onClick={() => setTab('students')}>
-          <Icon name="user-circle" />Estudiantes ({students.data?.length ?? 0})
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'exams'} aria-pressed={tab === 'exams'} onClick={() => setTab('exams')}>
-          <Icon name="clipboard-text" />Evaluaciones ({courseExams.length})
-        </button>
-      </div>
-      <ButtonLink to={`/evaluaciones?curso=${encodeURIComponent(course.id)}`} variant="plain">Abrir en evaluaciones</ButtonLink>
+      <h3>Estudiantes{students.data ? ` (${students.data.length})` : ''}</h3>
+      {!editor && <button type="button" className="button button-secondary" disabled={busy} onClick={() => openEditor('create')}>
+        <Icon name="user-plus" />Añadir estudiante
+      </button>}
     </div>
-    <ErrorBox error={students.error ?? save.error} />
-    {tab === 'students' ? <>
-      {addingStudent && <form className="form-grid card-footer" onSubmit={addStudent}>
-        <Field label="Primer nombre"><input name="nombre1" required maxLength={60} autoFocus /></Field>
-        <Field label="Segundo nombre (opcional)"><input name="nombre2" maxLength={60} /></Field>
-        <Field label="Primer apellido"><input name="apellido1" required maxLength={60} /></Field>
-        <Field label="Segundo apellido (opcional)"><input name="apellido2" maxLength={60} /></Field>
-        <div className="actions">
-          <button className="button button-primary" disabled={save.isPending}><Icon name="plus" />Agregar</button>
-          <button type="button" className="button button-plain" onClick={() => { setAddingStudent(false); save.reset() }}>Cancelar</button>
-        </div>
-      </form>}
-      {students.isPending ? <Loading /> : students.data?.length
-        ? <ul className="compact-list viewport-panel-scroll">{students.data.map(student => <li key={student.id}>
-          <span><Icon name="user-circle" /> {student.display_name}</span>
-          {student.active === false && <Badge status="inactive" />}
-        </li>)}</ul>
-        : <Empty title="Sin estudiantes" />}
-    </> : (
-      courseExams.length
-        ? <ul className="compact-list viewport-panel-scroll">{courseExams.map(exam => <li key={exam.id}>
-          <Link to={examPath(exam.id)}>
-            <span><strong>{exam.title}</strong><small>{exam.topic} · {dateLabel(exam.created_at)}</small></span>
-            <Badge status={exam.status} />
-          </Link>
-        </li>)}</ul>
-        : <Empty icon="clipboard-text" title="Sin evaluaciones en este curso" />
-    )}
+    <ErrorBox error={students.error ?? (editor ? null : save.error)} />
+    {feedback && <Notice tone="success">{feedback}</Notice>}
+    {editor && <div className="card-footer">
+      <StudentForm key={editing?.id ?? 'create'} initial={editing}
+        title={editing ? `Editar datos de ${editing.display_name}` : 'Añadir estudiante'}
+        submitLabel={editing ? 'Guardar cambios' : 'Añadir estudiante'}
+        pending={save.isPending} error={save.error} onCancel={() => openEditor(null)}
+        onSubmit={data => {
+          save.mutate({
+            path: editing ? `/students/${editing.id}` : `/classes/${course.id}/students`,
+            method: editing ? 'PUT' : 'POST',
+            data,
+          }, {
+            onSuccess: () => {
+              setEditor(null)
+              setFeedback(editing ? 'Se actualizaron los datos del estudiante.' : 'Se añadió el estudiante al curso.')
+            },
+          })
+        }} />
+    </div>}
+    {students.isPending ? <Loading /> : students.data?.length
+      ? <ul className="compact-list course-student-list viewport-panel-scroll">{students.data.map(student => {
+        const statusAction = student.active ? 'Desactivar' : 'Reactivar'
+        return <li key={student.id}>
+          <span className="course-student-name">
+            <Icon name="user-circle" />{student.display_name}
+            <Badge status={student.active ? 'active' : 'inactive'} />
+          </span>
+          <div className="actions">
+            <button type="button" className="button button-secondary" disabled={busy || !!editor}
+              aria-label={`Notas de ${student.display_name}`} onClick={() => setGradeStudent(student)}>
+              <Icon name="notebook" />Notas
+            </button>
+            <button type="button" className="button button-secondary" disabled={busy || !!editor}
+              aria-label={`Editar a ${student.display_name}`} onClick={() => openEditor(student)}>
+              <Icon name="pencil-simple" />Editar
+            </button>
+            <button type="button" className="button button-secondary" disabled={busy || !!editor}
+              aria-label={`${statusAction} a ${student.display_name}`} onClick={() => toggleStatus(student)}>
+              <Icon name={student.active ? 'prohibit' : 'check-circle'} />{statusAction}
+            </button>
+            <button type="button" className="button button-danger" disabled={busy || !!editor}
+              aria-label={`Eliminar a ${student.display_name}`} onClick={() => setDeleteTarget(student)}>
+              <Icon name="trash" />Eliminar
+            </button>
+          </div>
+        </li>
+      })}</ul>
+      : <Empty title="Sin estudiantes" />}
+    {deleteTarget && <ConfirmDialog open danger title="Eliminar estudiante"
+      message={`¿Quieres eliminar a ${deleteTarget.display_name}? Si tiene historial, puedes desactivarlo para conservar sus entregas y calificaciones.`}
+      confirmLabel="Eliminar estudiante" close={() => setDeleteTarget(null)} confirm={confirmDelete} />}
   </section>
 }
 
-function NewCourse({ onCreated, onCancel }: { onCreated: (course: Course) => void; onCancel?: () => void }) {
-  const save = useSave<Course>([keys.courses])
+type CourseFields = Pick<Course, 'name' | 'subject'>
+
+function CourseForm({ course, pending, error, onSave, onCancel }: {
+  course?: Course; pending: boolean; error: unknown; onSave: (data: CourseFields) => void; onCancel: () => void
+}) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const form = event.currentTarget
-    const fields = new FormData(form)
-    save.mutate({ path: '/classes', data: {
-      name: String(fields.get('name') ?? '').trim(), subject: String(fields.get('subject') ?? '').trim(),
-    } }, { onSuccess: created => { form.reset(); onCreated(created) } })
+    const fields = new FormData(event.currentTarget)
+    onSave({
+      name: String(fields.get('name') ?? '').trim(),
+      subject: String(fields.get('subject') ?? '').trim(),
+    })
   }
   return <section className="surface padded stack">
-    <SectionTitle title="Crear curso" detail="Cada curso mantiene su propia lista de estudiantes y evaluaciones." />
+    <SectionTitle title={course ? 'Editar curso' : 'Crear curso'} />
     <form className="form-grid" onSubmit={submit}>
-      <Field label="Nombre del curso"><input name="name" placeholder="Matemáticas · 10.º A" required maxLength={160} autoFocus /></Field>
-      <Field label="Asignatura"><input name="subject" placeholder="Matemáticas" required maxLength={80} /></Field>
-      <ErrorBox error={save.error} />
+      <Field label="Nombre del curso">
+        <input name="name" defaultValue={course?.name} placeholder="Matemáticas · 10.º A" required maxLength={160} autoFocus />
+      </Field>
+      <Field label="Asignatura">
+        <input name="subject" defaultValue={course?.subject} placeholder="Matemáticas" required maxLength={80} />
+      </Field>
       <div className="actions">
-        <button className="button button-primary" disabled={save.isPending}><Icon name="plus" />{save.isPending ? 'Guardando…' : 'Crear curso'}</button>
-        {onCancel && <button type="button" className="button button-plain" onClick={onCancel}>Cancelar</button>}
+        <button className="button button-primary" disabled={pending}>
+          <Icon name={course ? 'check' : 'plus'} />{pending ? 'Guardando…' : course ? 'Guardar cambios' : 'Crear curso'}
+        </button>
+        <button type="button" className="button button-plain" disabled={pending} onClick={onCancel}>Cancelar</button>
       </div>
     </form>
+    <ErrorBox error={error} />
   </section>
 }
 
 export function Courses() {
   const courses = useCourses()
-  const assessments = useAssessments()
+  const save = useSave<Course | undefined>([keys.courses])
   const courseList = courses.data ?? []
   const [selectedId, setSelectedId] = useState('')
-  const [creating, setCreating] = useState(false)
+  const [editor, setEditor] = useState<'create' | Course | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Course | null>(null)
+  const [feedback, setFeedback] = useState('')
+  const selectedCourse = courseList.find(item => item.id === selectedId) ?? courseList[0]
+  const editing = editor && editor !== 'create' ? editor : undefined
 
-  useEffect(() => {
-    if (!courseList.length) {
-      setSelectedId('')
-      return
-    }
-    if (!courseList.some(item => item.id === selectedId)) {
-      setSelectedId(courseList[0].id)
-    }
-  }, [courseList, selectedId])
+  function openEditor(next: typeof editor) {
+    save.reset()
+    setFeedback('')
+    setEditor(next)
+  }
 
-  const selectedCourse = courseList.find(item => item.id === selectedId) ?? courseList[0] ?? null
+  function submitCourse(data: CourseFields) {
+    save.mutate({
+      path: editing ? `/classes/${editing.id}` : '/classes',
+      method: editing ? 'PUT' : 'POST',
+      data,
+    }, {
+      onSuccess: course => {
+        if (!course) return
+        setSelectedId(course.id)
+        setEditor(null)
+        setFeedback(editing ? 'Se actualizaron los datos del curso.' : 'Se creó el curso.')
+      },
+    })
+  }
+
+  function confirmDelete() {
+    if (!deleteTarget) return
+    const course = deleteTarget
+    setDeleteTarget(null)
+    save.mutate({ path: `/classes/${course.id}`, method: 'DELETE' }, {
+      onSuccess: () => {
+        setSelectedId('')
+        setFeedback(`Se eliminó el curso «${course.name}».`)
+      },
+    })
+  }
 
   return <div className="stack page-stack">
     <PageTitle title="Cursos" detail="Organiza tus cursos, sus estudiantes y sus evaluaciones."
-      action={<button type="button" className="button button-primary" onClick={() => setCreating(prev => !prev)}>
-        <Icon name={creating ? 'x' : 'plus'} />{creating ? 'Cerrar formulario' : 'Nuevo curso'}
+      action={<button type="button" className="button button-primary" disabled={save.isPending}
+        onClick={() => openEditor(editor === 'create' ? null : 'create')}>
+        <Icon name={editor === 'create' ? 'x' : 'plus'} />{editor === 'create' ? 'Cerrar formulario' : 'Nuevo curso'}
       </button>} />
     {courses.isPending && <Loading />}
-    <ErrorBox error={courses.error ?? assessments.error} />
-    {courses.isSuccess && !courseList.length && !creating && (
+    <ErrorBox error={courses.error ?? (editor ? null : save.error)} />
+    {feedback && <Notice tone="success">{feedback}</Notice>}
+    {courses.isSuccess && !courseList.length && !editor && (
       <section className="surface">
         <Empty title="Sin cursos disponibles" icon="users-three"
-          action={<button type="button" className="button button-primary" onClick={() => setCreating(true)}><Icon name="plus" />Crear primer curso</button>} />
+          action={<button type="button" className="button button-primary" disabled={save.isPending}
+            onClick={() => openEditor('create')}><Icon name="plus" />Crear primer curso</button>} />
       </section>
     )}
-    {(courseList.length > 0 || creating) && (
+    {(courseList.length > 0 || editor) && (
       <div className="students-layout">
         <section className="surface">
           <SectionTitle title="Lista de cursos" detail={`${courseList.length} curso(s)`} />
@@ -299,8 +378,9 @@ export function Courses() {
                 <button
                   type="button"
                   title={course.name}
-                  className={`student-item ${!creating && selectedCourse?.id === course.id ? 'selected' : ''}`}
-                  onClick={() => { setSelectedId(course.id); setCreating(false) }}
+                  className={`student-item ${editor !== 'create' && selectedCourse?.id === course.id ? 'selected' : ''}`}
+                  disabled={save.isPending}
+                  onClick={() => { setSelectedId(course.id); openEditor(null) }}
                 >
                   <span className="student-item-main">
                     <span className="table-icon"><Icon name="users-three" /></span>
@@ -315,10 +395,18 @@ export function Courses() {
           </ul>
         </section>
 
-        {creating || !selectedCourse
-          ? <NewCourse onCreated={created => { setSelectedId(created.id); setCreating(false) }} onCancel={courseList.length ? () => setCreating(false) : undefined} />
-          : <CourseDetailPanel key={selectedCourse.id} course={selectedCourse} assessments={assessments.data ?? []} />}
+        {editor ? <CourseForm key={editing?.id ?? 'create'} course={editing} pending={save.isPending} error={save.error}
+          onSave={submitCourse} onCancel={() => openEditor(null)} />
+          : selectedCourse && <CourseDetailPanel key={selectedCourse.id} course={selectedCourse} pending={save.isPending}
+            onEdit={() => openEditor(selectedCourse)} onDelete={() => {
+              save.reset()
+              setFeedback('')
+              setDeleteTarget(selectedCourse)
+            }} />}
       </div>
     )}
+    {deleteTarget && <ConfirmDialog open danger title="Eliminar curso"
+      message={`Se eliminará el curso «${deleteTarget.name}» de forma permanente. Solo se pueden eliminar cursos sin estudiantes ni evaluaciones.`}
+      confirmLabel="Eliminar curso" close={() => setDeleteTarget(null)} confirm={confirmDelete} />}
   </div>
 }

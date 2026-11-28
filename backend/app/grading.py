@@ -10,7 +10,7 @@ from .models import Question
 from .schemas import Criterion, CriterionResult, Rubric
 
 
-ENGINE_VERSION = "1.6.0"
+ENGINE_VERSION = "1.6.1"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
 TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9", "（": "(", "）": ")", "ｘ": "x", "Ｘ": "x", "＋": "+", "－": "-", "＊": "*"})

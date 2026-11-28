@@ -10,9 +10,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 
 from backend.app.config import Settings, get_settings
+from backend.app.findings import PERFECT_SQUARE_SKILL, perfect_square_finding
 from backend.app.grading import equivalent, grade
 from backend.app.main import create_app
-from backend.app.local_ocr import extract
+from backend.app.local_ocr import _group_rows, extract, format_formula, rendered_line
 from backend.app.models import Base, Question, Submission
 from backend.app.database import database
 from backend.app.schemas import FindingProposal, FindingProposals, OCRAnswer, OCRResult
@@ -40,7 +41,38 @@ class OCRTests(TestCase):
         ):
             answers = extract(None, "image/png", questions).answers
         self.assertEqual([answer.question_id for answer in answers], [q.id for q in questions])
-        self.assertEqual([answer.text for answer in answers], ["2x = 6\nx = 3", "5/6"])
+        self.assertEqual([answer.text for answer in answers], ["2x=6\nx=3", "5/6"])
+
+    def test_places_raised_digit_on_the_expressions_own_line(self):
+        def fragment(left, top, right, bottom, text):
+            return ([(left, top), (right, top), (right, bottom), (left, bottom)], text, 0.94)
+
+        detected = [
+            fragment(155, 473, 793, 611, "x² + 2（3)x + 3²"),
+            fragment(462, 663, 487, 693, "2"),
+            fragment(157, 664, 469, 808, "(x + 3)"),
+            fragment(160, 870, 183, 981, "2"),
+        ]
+        lines = [format_formula(rendered_line(row)) for row in _group_rows(detected)]
+        self.assertEqual(lines, ["x²+2(3)x+3²", "(x+3)²", "2"])
+        self.assertEqual(format_formula("Resultado:   x + 3"), "Resultado: x + 3")
+        self.assertEqual(format_formula("20   24"), "20 24")
+
+
+class FindingRulesTests(TestCase):
+    def test_conjugate_factors_and_unverified_steps_are_distinguished(self):
+        question = Question(
+            id=uuid4(), skill="general", statement="Factoriza el trinomio cuadrado perfecto.", question_type="expression",
+            expected_answer="（x+3)²", max_score=20, rubric={"problem": "x²+6x+9"},
+        )
+        wrong = perfect_square_finding(question, "x²+6x+9\n(x+3)(x-3)", "resultado_no_equivalente")
+        partial = perfect_square_finding(question, "x²+6x+9\n(x+3)²", "procedimiento_incompleto")
+        self.assertEqual(wrong.concept_id, PERFECT_SQUARE_SKILL)
+        self.assertEqual(wrong.step, "(x+3)(x-3)")
+        self.assertIn("x^2 - 9", wrong.observed_issue)
+        self.assertGreaterEqual(wrong.confidence, 0.75)
+        self.assertIn("La respuesta final coincide", partial.observed_issue)
+        self.assertLess(partial.confidence, 0.75)
 
 
 class MathTests(TestCase):

@@ -1,4 +1,12 @@
 export type Course = { id: string; name: string; subject: string; teacher_id: string }
+export type TeacherProfile = {
+  display_name: string
+  role: string
+  institution: string
+  department: string
+  email: string
+  phone_extension: string
+}
 export type Student = {
   id: string; class_id: string; nombre1: string; nombre2: string; apellido1: string; apellido2: string; display_name: string; active: boolean
 }
@@ -30,6 +38,16 @@ export type QuestionInput = {
   skill: string
   rubric: { problem?: string; answer_points?: number | null; steps: string[]; partial_credit: boolean; criteria: Criterion[] }
 }
+export type QuestionPhotoDraft = {
+  statement: string
+  problem: string
+  question_type: QuestionType | null
+  expected_answer: string
+  procedure: string
+  answer_points: string
+  procedure_points: string
+  source: 'local_ocr'
+}
 export type Question = QuestionInput & { id: string; assessment_id: string; position: number; rubric_version: number }
 export type Exam = Assessment & { questions: Question[] }
 
@@ -47,10 +65,12 @@ export type QuestionAnalysis = {
 }
 export type Analysis = { submission: Submission; total_score: number | null; max_score: number; results: QuestionAnalysis[] }
 export type EvidenceStatus = 'proposed' | 'pending_review' | 'accepted' | 'rejected' | 'needs_more_evidence'
+export type StudyResource = { kind: 'video' | 'lesson' | 'course'; title: string; publisher: string; url: string; focus: string }
 export type Finding = {
   id: string; student_id: string; concept_id: string; label: string
   finding_type: 'expected_skill_gap' | 'additional_prerequisite_gap'
   evidence: { question_id: string; step: string; observed_issue: string }
+  resources: StudyResource[]
   relationship: string | null; confidence: number | null; status: EvidenceStatus
   verification_activity: string; teacher_note: string | null
 }
@@ -60,7 +80,11 @@ export type Group = {
 }
 export type Diagnosis = { findings: Finding[]; groups: Group[]; skills: Record<string, { pending: number; accepted: number }> }
 export type ActivityInput = { title: string; objective: string; activity: string; rationale: string }
-export type Recommendation = ActivityInput & { id: string; group_id: string; skill: string; status: Approval }
+export type Recommendation = ActivityInput & {
+  id: string; group_id: string; skill: string; status: Approval; topic: string
+  evidence: Finding['evidence'][]; resources: StudyResource[]
+  source: 'gemini' | 'xai' | 'groq' | 'openrouter' | 'openai' | 'local' | 'teacher' | 'legacy'; can_regenerate: boolean
+}
 export type Intervention = { id: string; recommendation_id: string; date_applied: string; notes: string; participant_ids: string[] }
 export type SkillProgress = { skill: string; baseline_pct: number; followup_pct: number; delta_pp: number; matched_students: number }
 export type Comparison = {
@@ -78,6 +102,11 @@ export type StudentSubmissionSummary = {
   submission_id: string; assessment_id: string; assessment_title: string; submitted_at: string
   processing_status: Processing; total_score: number | null; max_score: number; pct: number | null
 }
+export const activityKindLabels = { homework: 'Deber', classwork: 'Actividad en clase', project: 'Proyecto' } as const
+export type StudentActivityGradeInput = {
+  title: string; kind: keyof typeof activityKindLabels; activity_date: string; score: number; max_score: number
+}
+export type StudentActivityGrade = StudentActivityGradeInput & { id: string; is_demo: boolean }
 export type StudentSkillSnapshot = {
   skill_id: string; skill_name: string; average_pct: number; attempts: number
   baseline_pct: number | null; followup_pct: number | null; delta_pp: number | null

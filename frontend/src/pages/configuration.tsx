@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { keys, useAssessments, useCourses, useSave } from '../api'
 import { useCurrentExam } from '../App'
 import { ButtonLink, ConfirmDialog, Empty, ErrorBox, Field, Icon, Loading, Notice, PageTitle, SectionTitle, examPath, number } from '../components'
-import type { AssessmentInput, Course, Exam, Question, QuestionInput, QuestionType } from '../types'
+import type { AssessmentInput, Course, Exam, Question, QuestionInput, QuestionPhotoDraft, QuestionType } from '../types'
 
 const questionTypes: Record<QuestionType, string> = {
   open_response: 'Respuesta abierta', numeric: 'Numérica', expression: 'Expresión algebraica',
@@ -78,57 +78,91 @@ export function CreateAssessment() {
 function QuestionEditor({ exam, question, close }: { exam: Exam; question?: Question; close: () => void }) {
   const save = useSave([keys.exam(exam.id)])
   const [statement, setStatement] = useState(question?.statement ?? '')
+  const [problem, setProblem] = useState(question?.rubric.problem ?? '')
+  const [questionType, setQuestionType] = useState<QuestionType>(question?.question_type ?? 'open_response')
+  const [expected, setExpected] = useState(question?.expected_answer ?? '')
   const legacyProcess = question?.rubric.criteria.reduce((total, item) => total + item.points, 0) ?? 0
   const initialAnswer = question?.rubric.answer_points ?? ((question?.max_score ?? 1) - legacyProcess)
   const [answer, setAnswer] = useState(String(initialAnswer))
   const [process, setProcess] = useState(String((question?.max_score ?? 1) - initialAnswer))
-  const photo = useSave<{ text: string }>()
+  const [photoFile, setPhotoFile] = useState<File | null>(null)
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null)
+  useEffect(() => {
+    if (!photoFile) { setPhotoPreview(null); return }
+    const url = URL.createObjectURL(photoFile)
+    setPhotoPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [photoFile])
+  const photo = useSave<QuestionPhotoDraft>()
   const reading = photo.isPending
+  const [steps, setSteps] = useState((question?.rubric.criteria.length ? question.rubric.criteria.map(item => item.expected_step) : question?.rubric.steps)?.join('\n') ?? '')
   const [feedback, setFeedback] = useState('')
+  const otherPoints = exam.questions.reduce((sum, q) => sum + (q.id === question?.id ? 0 : q.max_score), 0)
+  const available = exam.grade_scale == null ? null : exam.grade_scale - otherPoints
+  const weightBase = question?.max_score ?? available
+  function parseWeight(value: string, base: number | null) {
+    const match = value.match(/\d+(?:[.,]\d+)?/)
+    if (!match) return null
+    const amount = Number(match[0].replace(',', '.'))
+    return value.includes('%') ? (base === null ? null : amount * base / 100) : amount
+  }
   function transcribe(file?: File) {
     if (!file) return
     setFeedback('')
+    setPhotoFile(file)
     const data = new FormData()
     data.append('file', file)
     photo.mutate({ path: `/assessments/${exam.id}/procedure-photo`, data }, {
-      onSuccess: ({ text }) => {
-        setSteps(previous => [previous.trimEnd(), text].filter(Boolean).join('\n'))
-        setFeedback('Transcripción añadida. Revisa los signos y los saltos de línea.')
+      onSuccess: draft => {
+        if (draft.statement.trim()) setStatement(draft.statement)
+        if (draft.problem.trim()) setProblem(draft.problem)
+        if (draft.question_type) setQuestionType(draft.question_type)
+        if (draft.expected_answer.trim()) setExpected(draft.expected_answer)
+        const answerPoints = parseWeight(draft.answer_points, weightBase)
+        const procedurePoints = parseWeight(draft.procedure_points, weightBase)
+        if (answerPoints !== null) setAnswer(String(answerPoints))
+        if (procedurePoints !== null) setProcess(String(procedurePoints))
+        if (draft.procedure.trim()) setSteps(draft.procedure)
+        const hasPercent = draft.answer_points.includes('%') || draft.procedure_points.includes('%')
+        setFeedback(hasPercent && weightBase !== null
+          ? `Se completaron los campos y los porcentajes se convirtieron a puntos sobre ${number.format(weightBase)} puntos. Revísalos antes de guardar.`
+          : 'Se completaron los campos que se pudieron leer. Revísalos y edita lo que haga falta antes de guardar.')
       },
     })
   }
-  const [steps, setSteps] = useState((question?.rubric.criteria.length ? question.rubric.criteria.map(item => item.expected_step) : question?.rubric.steps)?.join('\n') ?? '')
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const fields = new FormData(event.currentTarget)
     const payload: QuestionInput = {
-      statement: statement.trim(), skill: question?.skill ?? 'general', expected_answer: String(fields.get('expected')).trim(),
-      max_score: Number(answer) + Number(process), question_type: fields.get('type') as QuestionType,
-      rubric: { problem: String(fields.get('problem')).trim(), answer_points: Number(answer), partial_credit: Number(process) > 0, steps: steps.split('\n').map(step => step.trim()).filter(Boolean), criteria: [] },
+      statement: statement.trim(), skill: question?.skill ?? 'general', expected_answer: expected.trim(),
+      max_score: Number(answer) + Number(process), question_type: questionType,
+      rubric: { problem: problem.trim(), answer_points: Number(answer), partial_credit: Number(process) > 0, steps: steps.split('\n').map(step => step.trim()).filter(Boolean), criteria: [] },
     }
     save.mutate({ path: question ? `/questions/${question.id}` : `/assessments/${exam.id}/questions`,
       method: question ? 'PUT' : 'POST', data: payload }, { onSuccess: close })
   }
   const lineCount = steps.split('\n').filter(line => line.trim()).length
-  const otherPoints = exam.questions.reduce((sum, q) => sum + (q.id === question?.id ? 0 : q.max_score), 0)
-  const available = exam.grade_scale == null ? null : exam.grade_scale - otherPoints
   const totalWeight = Number(answer) + Number(process)
   return <form className="question-editor stack" onSubmit={submit}>
+    <div className="question-photo-import">
+      <Field label="Foto del ejercicio resuelto" hint="Carga primero la foto. La información detectada se colocará en los campos correspondientes para que puedas revisarla y editarla.">
+        <input type="file" accept="image/jpeg,image/png" disabled={reading}
+          onChange={event => { transcribe(event.target.files?.[0]); event.target.value = '' }} />
+      </Field>
+      {photoPreview && <img className="question-photo-preview" src={photoPreview} alt="Vista previa del ejercicio" />}
+    </div>
+    {reading && <Loading label="Leyendo la imagen y separando sus campos…" />}
+    <ErrorBox error={photo.error} />
+    {feedback && <Notice tone="success">{feedback}</Notice>}
     <Field label="Enunciado"><textarea rows={3} value={statement} onChange={event => { setStatement(event.target.value) }}
       required maxLength={2000} /></Field>
-    <Field label="Problema o expresión"><textarea rows={2} name="problem" defaultValue={question?.rubric.problem} maxLength={2000} /></Field>
+    <Field label="Problema o expresión"><textarea rows={2} name="problem" value={problem} onChange={event => setProblem(event.target.value)} maxLength={2000} /></Field>
     <div className="form-grid">
-      <Field label="Tipo de pregunta"><select name="type" defaultValue={question?.question_type ?? 'open_response'}>
+      <Field label="Tipo de pregunta"><select name="type" value={questionType} onChange={event => setQuestionType(event.target.value as QuestionType)}>
         {Object.entries(questionTypes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select></Field>
-      <Field label="Respuesta esperada"><input name="expected" maxLength={2000} required defaultValue={question?.expected_answer} /></Field>
+      <Field label="Respuesta esperada"><input name="expected" maxLength={2000} required value={expected} onChange={event => setExpected(event.target.value)} /></Field>
     </div>
     <hr />
-    <Field label="Foto del ejercicio resuelto" hint="JPG o PNG. El texto leído se añade al procedimiento."><input type="file" accept="image/jpeg,image/png" disabled={reading}
-      onChange={event => { transcribe(event.target.files?.[0]); event.target.value = '' }} /></Field>
-    {reading && <Loading label="Leyendo la foto…" />}
-    <ErrorBox error={photo.error} />
-    {feedback && <Notice>{feedback}</Notice>}
     <Field label="Procedimiento de referencia" hint="Cada línea con texto cuenta como un paso. Escribe la respuesta final en su campo.">
       <textarea rows={7} value={steps} required={Number(process) > 0} onChange={event => setSteps(event.target.value)} /></Field>
     <div className="form-grid">

@@ -6,12 +6,27 @@ from sqlalchemy import DateTime
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
+DEMO_TEACHER_ID = "docente-demo"
+
+
 def now():
     return datetime.now(timezone.utc)
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class TeacherProfile(Base):
+    __tablename__ = "teacher_profiles"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(160))
+    role: Mapped[str] = mapped_column(String(100))
+    institution: Mapped[str] = mapped_column(String(160))
+    department: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(254))
+    phone_extension: Mapped[str] = mapped_column(String(12))
 
 
 class Course(Base):
@@ -34,6 +49,24 @@ class Student(Base):
     apellido1: Mapped[str] = mapped_column(String(60), default="")
     apellido2: Mapped[str] = mapped_column(String(60), default="")
     active: Mapped[bool] = mapped_column(default=True)
+
+
+class StudentActivityGrade(Base):
+    __tablename__ = "student_activity_grades"
+    __table_args__ = (
+        CheckConstraint("kind IN ('homework','classwork','project')"),
+        CheckConstraint("max_score > 0 AND max_score <= 1000"),
+        CheckConstraint("score >= 0 AND score <= max_score"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    student_id: Mapped[str] = mapped_column(ForeignKey("students.id"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(16))
+    activity_date: Mapped[date]
+    score: Mapped[float]
+    max_score: Mapped[float]
+    is_demo: Mapped[bool] = mapped_column(default=False)
 
 
 class Concept(Base):
@@ -191,6 +224,7 @@ class Recommendation(Base):
     objective: Mapped[str] = mapped_column(Text)
     activity: Mapped[str] = mapped_column(Text)
     rationale: Mapped[str] = mapped_column(Text)
+    study_meta: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(12), default="proposed")
 
 

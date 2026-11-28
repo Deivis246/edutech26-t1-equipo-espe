@@ -1,16 +1,19 @@
 from collections import defaultdict
+from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import func, select
 
 from .assessments import DB, get_or_404, questions_for
 from .comparison import compare
 from .diagnosis import findings_by_concept, group_members
 from .models import (
-    Analysis, Assessment, Concept, Course, Finding, Group, GroupMember, Intervention, Recommendation, Student, Submission,
+    Analysis, Assessment, Concept, Course, Finding, Group, GroupMember, Intervention, Recommendation, Student,
+    StudentActivityGrade, Submission,
 )
 from .schemas import (
-    CourseGroupMember, CourseGroupView, StudentFindingSummary, StudentGroupSummary, StudentInterventionSummary,
+    CourseGroupMember, CourseGroupView, StudentActivityGradeInput, StudentActivityGradeView,
+    StudentFindingSummary, StudentGroupSummary, StudentInterventionSummary,
     StudentOverview, StudentSkillSnapshot, StudentSubmissionSummary, StudentView,
 )
 
@@ -54,14 +57,16 @@ def build_student_overview(db, student: Student) -> StudentOverview:
         exam = assessment_map.get(sub.assessment_id)
         exam_title = exam.title if exam else "Evaluación"
         sub_analyses = analyses_by_sub.get(sub.id, [])
-        max_score = sum(a.max_score for a in sub_analyses) or max_by_assessment.get(sub.assessment_id, 0.0)
+        raw_max = sum(a.max_score for a in sub_analyses) or max_by_assessment.get(sub.assessment_id, 0.0)
+        max_score = exam.grade_scale if exam and exam.grade_scale else raw_max
         needs_review = any(a.review_required or a.score is None for a in sub_analyses)
-        total_score = (
+        raw_score = (
             None
-            if not sub_analyses or needs_review or sub.processing_status != "completed"
-            else round(sum(a.score for a in sub_analyses if a.score is not None), 2)
+            if not sub_analyses or needs_review or sub.processing_status != "completed" or raw_max <= 0
+            else sum(a.score for a in sub_analyses if a.score is not None)
         )
-        pct = round((total_score / max_score) * 100, 1) if total_score is not None and max_score > 0 else None
+        total_score = round(raw_score * max_score / raw_max, 4) if raw_score is not None else None
+        pct = round(raw_score * 100 / raw_max, 1) if raw_score is not None else None
         if sub.processing_status == "completed":
             completed_count += 1
         if pct is not None:
@@ -74,7 +79,7 @@ def build_student_overview(db, student: Student) -> StudentOverview:
                 submitted_at=sub.submitted_at,
                 processing_status=sub.processing_status,
                 total_score=total_score,
-                max_score=round(max_score, 2),
+                max_score=max_score,
                 pct=pct,
             )
         )
@@ -197,6 +202,40 @@ def build_student_overview(db, student: Student) -> StudentOverview:
 def student_overview(student_id: str, db: DB):
     student = get_or_404(db, Student, student_id)
     return build_student_overview(db, student)
+
+
+@router.get("/students/{student_id}/activity-grades", response_model=list[StudentActivityGradeView])
+def list_activity_grades(student_id: str, db: DB):
+    get_or_404(db, Student, student_id)
+    return db.scalars(
+        select(StudentActivityGrade)
+        .where(StudentActivityGrade.student_id == student_id)
+        .order_by(StudentActivityGrade.activity_date.desc(), StudentActivityGrade.title, StudentActivityGrade.id)
+    ).all()
+
+
+@router.post("/students/{student_id}/activity-grades", response_model=StudentActivityGradeView, status_code=201)
+def create_activity_grade(student_id: str, payload: StudentActivityGradeInput, db: DB):
+    get_or_404(db, Student, student_id, lock=True)
+    grade = StudentActivityGrade(student_id=student_id, **payload.model_dump())
+    db.add(grade)
+    db.commit()
+    return grade
+
+
+@router.put("/students/{student_id}/activity-grades/{grade_id}", response_model=StudentActivityGradeView)
+def update_activity_grade(student_id: str, grade_id: UUID, payload: StudentActivityGradeInput, db: DB):
+    grade = db.scalar(
+        select(StudentActivityGrade)
+        .where(StudentActivityGrade.student_id == student_id, StudentActivityGrade.id == grade_id)
+        .with_for_update()
+    )
+    if grade is None:
+        raise HTTPException(404, "No se encontró la nota para este estudiante.")
+    for field, value in payload.model_dump().items():
+        setattr(grade, field, value)
+    db.commit()
+    return grade
 
 
 @router.get("/classes/{class_id}/groups", response_model=list[CourseGroupView])

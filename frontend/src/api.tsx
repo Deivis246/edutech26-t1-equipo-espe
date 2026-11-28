@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Assessment, Concept, Course, CourseGroup, Exam, Health, Student, StudentOverview, Submission } from './types'
+import type { Assessment, Concept, Course, CourseGroup, Exam, Health, Student, StudentActivityGrade, StudentOverview, Submission, TeacherProfile } from './types'
 
 const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 const connection = createContext({ token: '', setToken: (_value: string) => {} })
@@ -91,6 +91,7 @@ export async function speakAudio(text: string, token: string, signal?: AbortSign
 export const keys = {
   courses: ['courses'] as const,
   students: (id: string) => ['students', id] as const,
+  activityGrades: (id: string) => ['activity-grades', id] as const,
   studentOverview: (id: string) => ['student-overview', id] as const,
   courseGroups: (id: string) => ['course-groups', id] as const,
   assessments: ['assessments'] as const,
@@ -118,9 +119,11 @@ export function useApi<T>(queryKey: readonly string[], path: string, options: {
 }
 
 export const useHealth = () => useApi<Health>(['health'], '/health/ready', { poll: () => 15000 })
+export const useTeacherProfile = () => useApi<TeacherProfile>(['teacher-profile'], '/teacher/profile')
 export const useCourses = () => useApi<Course[]>(keys.courses, '/classes')
 export const useSkills = () => useApi<Concept[]>(['skills'], '/skills')
 export const useStudents = (classId: string) => useApi<Student[]>(keys.students(classId), `/classes/${classId}/students`, { enabled: Boolean(classId) })
+export const useActivityGrades = (id: string) => useApi<StudentActivityGrade[]>(keys.activityGrades(id), `/students/${id}/activity-grades`, { enabled: Boolean(id) })
 export const useStudentOverview = (studentId: string) => useApi<StudentOverview>(keys.studentOverview(studentId), `/students/${studentId}/overview`, { enabled: Boolean(studentId) })
 export const useCourseGroups = (classId: string) => useApi<CourseGroup[]>(keys.courseGroups(classId), `/classes/${classId}/groups`, { enabled: Boolean(classId) })
 export const useAssessments = () => useApi<Assessment[]>(keys.assessments, '/assessments')
