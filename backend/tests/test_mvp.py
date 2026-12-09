@@ -21,6 +21,252 @@ from database.init_demo import COURSE_ID, seed
 
 
 class OCRTests(TestCase):
+    def test_teacher_and_submission_share_handwritten_power_reconstruction(self):
+        from io import BytesIO
+        from pathlib import Path
+        from backend.app.local_ocr import transcribe_photo
+
+        photo = Path(__file__).parent / "fixtures" / "submission-handwritten-powers.png"
+        data = photo.read_bytes()
+        question = SimpleNamespace(id=uuid4(), position=1, statement="")
+        teacher_lines = transcribe_photo(BytesIO(data), "image/png").splitlines()
+        submission = extract(BytesIO(data), "image/png", [question]).answers[0]
+        normalized_teacher = [format_formula(line) for line in teacher_lines]
+
+        self.assertEqual(submission.text.splitlines(), normalized_teacher)
+        self.assertFalse(submission.ambiguous)
+        self.assertGreaterEqual(submission.confidence, Settings(_env_file=None).ocr_confidence_threshold)
+        problem_lines = [line for line in normalized_teacher if line.startswith("(2³")]
+        self.assertEqual(problem_lines[0], "(2³·4²)÷2⁴+3²")
+        for expected in ("(2³·4²)÷2⁴+3²", "(2³·(2²)²)÷2⁴+3²",
+                         "(2³·2⁴)÷2⁴+3²", "2³⁺⁴÷2⁴+3²", "2⁷÷2⁴+3²",
+                         "2⁷⁻⁴+3²", "2³+9", "8+9", "25"):
+            with self.subTest(step=expected):
+                self.assertIn(expected, submission.text.splitlines())
+
+    def test_small_handwritten_screenshot_recalculates_the_70_percent_score(self):
+        from pathlib import Path
+
+        photo = Path(__file__).parent / "fixtures" / "submission-handwritten-powers-small.png"
+        question = SimpleNamespace(id=uuid4(), position=1, statement="")
+        answer = extract(photo, "image/png", [question]).answers[0]
+
+        self.assertFalse(answer.ambiguous)
+        self.assertGreaterEqual(answer.confidence, Settings(_env_file=None).ocr_confidence_threshold)
+        self.assertEqual(answer.text.splitlines()[0], "(2³·4²)÷2⁴+3²")
+        self.assertEqual(answer.text.splitlines()[3], "2³⁺⁴÷2⁴+3²")
+        self.assertEqual(answer.text.splitlines()[5], "2⁷⁻⁴+3²")
+
+    def test_recalculated_ambiguity_clears_only_when_two_full_line_reads_agree(self):
+        from PIL import Image
+        from backend.app.local_ocr import _Row, _recover_split_rows
+
+        def read_with(readings, *, originally_ambiguous=True):
+            calls = iter(readings)
+
+            class FakeReader:
+                def __call__(self, *_args, **_kwargs):
+                    text, score = next(calls)
+                    return [[text, score]], None
+
+            row = _Row([(5, "2³+9", .7)])
+            row.left, row.right, row.top, row.bottom = 5, 70, 10, 40
+            row.ambiguous = originally_ambiguous
+            image = Image.new("RGB", (90, 60), "white")
+            with patch("backend.app.local_ocr._ink_bands", return_value=[(10, 39)]), \
+                    patch("backend.app.local_ocr.engine", return_value=FakeReader()), \
+                    patch("backend.app.local_ocr._recover_inline_superscripts", side_effect=lambda _image, boxes: boxes):
+                result = _recover_split_rows(image, [row], .75, image)
+            return result[0]
+
+        confirmed = read_with([("2³+9", .92), ("2³+9", .90)])
+        self.assertEqual(rendered_line(confirmed), "2³+9")
+        self.assertFalse(confirmed.ambiguous)
+        self.assertEqual(min(score for _, _, score in confirmed), .90)
+
+        conflicting = read_with([("2³+9", .92), ("2⁸+9", .90)])
+        self.assertTrue(conflicting.ambiguous)
+
+        recovered_confidence = read_with([("2³+9", .92), ("2³+9", .90)],
+                                         originally_ambiguous=False)
+        self.assertFalse(recovered_confidence.ambiguous)
+        self.assertEqual(min(score for _, _, score in recovered_confidence), .90)
+
+    def test_crop_reread_cannot_replace_a_full_line_operator(self):
+        from PIL import Image
+        from backend.app.local_ocr import _Row, _recover_split_rows
+
+        class FakeReader:
+            def __call__(self, *_args, **_kwargs):
+                return [["(2³·4²)+2⁴+3²", .93]], None
+
+        row = _Row([(5, "(2³·4²)÷2⁴+3²", .90)])
+        row.left, row.right, row.top, row.bottom = 5, 80, 10, 40
+        row.ambiguous = False
+        image = Image.new("RGB", (100, 60), "white")
+        with patch("backend.app.local_ocr._ink_bands", return_value=[(10, 39)]), \
+                patch("backend.app.local_ocr.engine", return_value=FakeReader()), \
+                patch("backend.app.local_ocr._recover_inline_superscripts", side_effect=lambda _image, boxes: boxes):
+            result = _recover_split_rows(image, [row], .75, image)[0]
+
+        self.assertEqual(rendered_line(result), "(2³·4²)÷2⁴+3²")
+        self.assertFalse(result.ambiguous)
+        self.assertEqual(min(score for _, _, score in result), .90)
+
+    def test_photo_ocr_distinguishes_decimal_and_centered_dots(self):
+        import cv2
+        import numpy as np
+        from PIL import Image
+        from backend.app.local_ocr import _normalize_dot_operators
+
+        pixels = np.full((200, 240, 3), 255, dtype=np.uint8)
+        for baseline in (70, 170):
+            cv2.putText(pixels, "2", (20, baseline), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.6, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(pixels, "4", (140, baseline), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.6, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.circle(pixels, (115, 44), 3, (0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(pixels, (115, 166), 3, (0, 0, 0), -1, cv2.LINE_AA)
+        image = Image.fromarray(pixels)
+        centered = [(10, 20), (220, 20), (220, 75), (10, 75)]
+        decimal = [(10, 120), (220, 120), (220, 175), (10, 175)]
+
+        result = _normalize_dot_operators(
+            image, [(centered, "2.4", .99), (decimal, "2·4", .99)])
+
+        self.assertEqual([text for _, text, _ in result], ["2·4", "2.4"])
+
+    def test_procedure_drops_only_a_leading_equal_sign(self):
+        self.assertEqual(rendered_line([(0, "二", .99), (20, "2+2", .99)]), "2+2")
+        self.assertEqual(rendered_line([(0, "=", .99), (20, "x=2", .99)]), "x=2")
+
+    def test_real_reader_restores_inline_and_composite_powers_in_teacher_photo(self):
+        from pathlib import Path
+        from backend.app.local_ocr import extract_question_photo
+
+        photo = Path(__file__).parent / "fixtures" / "teacher-exponent-workflow.png"
+        with photo.open("rb") as stream:
+            draft = extract_question_photo(stream, "image/png")
+
+        self.assertEqual(draft.problem, "(2³·4²)÷2⁴+3²")
+        self.assertEqual(draft.expected_answer, "25")
+        self.assertIn("(2³·(2²)²)÷2⁴+3²", draft.procedure)
+        self.assertIn("(2³·2⁴)÷2⁴+3²", draft.procedure)
+        self.assertIn("2³⁺⁴÷2⁴+3²", draft.procedure)
+        self.assertIn("2⁷⁻⁴+3²", draft.procedure)
+
+    def test_teacher_photo_reconstructs_a_stacked_fraction(self):
+        from PIL import Image, ImageDraw
+        from backend.app.local_ocr import extract_question_photo
+
+        def box(x, y, width, height, text):
+            return [[(x, y), (x + width, y), (x + width, y + height), (x, y + height)],
+                    text, .99]
+
+        image = Image.new("RGB", (400, 430), "white")
+        ImageDraw.Draw(image).line((100, 156, 180, 156), fill="black", width=2)
+        detections = [
+            box(20, 10, 170, 22, "Enunciado:"),
+            box(20, 38, 250, 22, "Calcula una fraccion."),
+            box(20, 80, 250, 22, "Problema o expresion:"),
+            box(100, 125, 80, 22, "1"),
+            box(100, 165, 80, 22, "2"),
+            box(20, 220, 250, 22, "Tipo de pregunta:"),
+            box(20, 245, 150, 22, "Numerica"),
+            box(20, 280, 250, 22, "Respuesta esperada:"),
+            box(20, 305, 80, 22, "1/2"),
+            box(20, 340, 300, 22, "Procedimiento de referencia:"),
+            box(20, 370, 80, 22, "1/2"),
+        ]
+        with patch("backend.app.local_ocr.pages", return_value=iter([image])), patch(
+                "backend.app.local_ocr._recognize", return_value=detections):
+            draft = extract_question_photo(None, "image/png")
+
+        self.assertEqual(draft.problem, "((1)/(2))")
+        self.assertEqual(draft.expected_answer, "1/2")
+
+    def test_real_reader_reconstructs_stacked_fraction_in_teacher_photo(self):
+        from pathlib import Path
+        from backend.app.local_ocr import extract_question_photo
+
+        photo = Path(__file__).parent / "fixtures" / "teacher-fraction-workflow.png"
+        with photo.open("rb") as stream:
+            draft = extract_question_photo(stream, "image/png")
+
+        self.assertEqual(draft.problem, "((1)/(2))")
+        self.assertEqual(draft.expected_answer, "1/2")
+        self.assertEqual(draft.procedure, "((1)/(2))")
+
+    def test_real_reader_grades_printed_fraction_in_both_layouts(self):
+        from io import BytesIO
+        from pathlib import Path
+        from PIL import Image
+        from backend.app.processing import grade_file_answer
+
+        settings = Settings(_env_file=None)
+        qs = [Question(id=uuid4(), position=p, statement="", question_type="numeric",
+                       expected_answer="1/2", max_score=2, rubric={}) for p in (1, 2)]
+        with Image.open(Path(__file__).parent / "fixtures" / "fraction-layout.png") as image:
+            for angle in (0, 3):
+                with self.subTest(angle=angle), BytesIO() as stream:
+                    image.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor="white").save(stream, format="PNG")
+                    stream.seek(0)
+                    answers = extract(stream, "image/png", qs).answers
+                    self.assertEqual([a.question_id for a in answers], [q.id for q in qs])
+                    self.assertEqual([grade_file_answer(settings, q, a).score
+                                      for q, a in zip(qs, answers, strict=True)], [2, 2])
+
+    def test_stacked_fraction_and_inline_grade_equally_with_one_ocr_pass(self):
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+        from backend.app.processing import grade_file_answer
+
+        def box(x, y, w, h, text):
+            return [[(x,y),(x+w,y),(x+w,y+h),(x,y+h)], text, .98]
+
+        detections = [box(20,20,90,36,"1) 2/4"), box(20,110,34,36,"2)"),
+                      box(115,110,30,36,"2"), box(115,170,30,36,"4")]
+        qs = [Question(id=uuid4(), position=p, statement="", question_type="numeric",
+                       expected_answer="1/2", max_score=2, rubric={}) for p in (1, 2)]
+        for bars, expected in [([(108,158,151,158)], 2), ([], None),
+                               ([(0,158,399,158)], None),
+                               ([(108,152,151,152),(108,159,151,159)], None)]:
+            image = Image.new("RGB", (400,240), "white")
+            for bar in bars:
+                ImageDraw.Draw(image).line(bar, fill="black", width=2)
+            stream = BytesIO()
+            image.save(stream, format="PNG")
+            stream.seek(0)
+            with self.subTest(bars=bars), patch("backend.app.local_ocr._recognize", return_value=detections) as ocr, \
+                    patch("backend.app.local_ocr._recognize_scaled", return_value=detections):
+                answers = extract(stream, "image/png", qs).answers
+                scores = [grade_file_answer(Settings(_env_file=None), q, a).score
+                          for q,a in zip(qs, answers, strict=True)]
+                self.assertEqual(scores, [2, expected])
+                self.assertEqual(ocr.call_count, 2 if expected is None else 1)
+
+    def test_unclear_reading_retries_and_conflicting_clean_lines_require_review(self):
+        from PIL import Image
+        from backend.app.local_ocr import read_lines
+        def boxes(last, score):
+            return [([(10,10),(80,10),(80,30),(10,30)], "1) "+last, .98),
+                    ([(10,80),(80,80),(80,110),(10,110)], "2) 3", score)]
+        page = Image.new("RGB", (250,200), "white")
+        with patch("backend.app.local_ocr._recognize", side_effect=[boxes("5", .6),boxes("6", .97)]) as ocr:
+            rows = list(read_lines(page, {1,2}))
+        self.assertEqual(ocr.call_count, 2)
+        self.assertTrue(rows[0].ambiguous)
+        self.assertFalse(rows[1].ambiguous)
+
+    def test_spanish_headers_and_unrecognized_question_boundary(self):
+        qs = [SimpleNamespace(id=uuid4(), position=i, statement=title) for i,title in
+              [(1,"Calcula la primera suma"),(2,"Calcula la segunda suma")]]
+        rows = [[(20,line,.95)] for line in ["Pregunta 1: 4", "Calcula la segunda suma", "5",
+                                             "Ejercicio 8: 99", "100"]]
+        with patch("backend.app.local_ocr.pages", return_value=[SimpleNamespace(width=500)]), patch(
+                "backend.app.local_ocr.read_lines", return_value=rows):
+            self.assertEqual([a.text for a in extract(None, "image/png", qs).answers], ["4","5"])
+
     def test_accepts_numbered_answers_when_ocr_omits_space(self):
         questions = [SimpleNamespace(id=uuid4(), position=i) for i in (1, 2)]
         page = SimpleNamespace(width=1000)

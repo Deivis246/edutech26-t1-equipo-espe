@@ -308,19 +308,19 @@ def structured(settings: Settings, model: str, instructions: str, content: list[
 
 def extract(settings: Settings, path, mime: str, questions) -> OCRResult:
     if settings.demo_mock_ai:
-        return local_ocr.extract(path, mime, questions)
+        return local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
     try:
         vision = extract_with_vision(settings, path, mime, questions)
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Visión no disponible; se usará OCR local (%s)", type(exc).__name__)
-        return local_ocr.extract(path, mime, questions)
+        return local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
 
     expected_ids = {q.id for q in questions}
     recognized_ids = {a.question_id for a in vision.answers if a.text and a.question_id in expected_ids}
     missing = expected_ids - recognized_ids
     if missing:
         try:
-            local = local_ocr.extract(path, mime, questions)
+            local = local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
         except (OSError, ValueError, RuntimeError) as exc:
             logger.warning("No se pudo completar la transcripción con OCR local (%s)", type(exc).__name__)
             return vision
