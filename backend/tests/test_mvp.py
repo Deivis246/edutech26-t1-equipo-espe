@@ -136,9 +136,17 @@ class OCRTests(TestCase):
 
         self.assertEqual([text for _, text, _ in result], ["2·4", "2.4"])
 
-    def test_procedure_drops_only_a_leading_equal_sign(self):
-        self.assertEqual(rendered_line([(0, "二", .99), (20, "2+2", .99)]), "2+2")
-        self.assertEqual(rendered_line([(0, "=", .99), (20, "x=2", .99)]), "x=2")
+    def test_procedure_drops_equals_only_at_line_edges(self):
+        from backend.app.local_ocr import parse_question_photo_text
+
+        self.assertEqual(rendered_line([(0, "二", .99), (20, "2+2", .99), (40, "=", .99)]), "2+2")
+        self.assertEqual(rendered_line([(0, "=", .99), (20, "x=2", .99), (40, "＝", .99)]), "x=2")
+        self.assertEqual(rendered_line([(0, "2+2=4", .99)]), "2+2=4")
+        draft = parse_question_photo_text("Respuesta esperada: 4 =\nProcedimiento de referencia:\n2+2 =\n= 4\n=")
+        self.assertEqual((draft.expected_answer, draft.procedure), ("4", "2+2\n4"))
+        question = Question(question_type="numeric", expected_answer="4=", max_score=2,
+                            rubric={"answer_points": 1, "steps": ["2+2=", "=4"]})
+        self.assertEqual(grade(question, "=2+2=\n4=").score, 2)
 
     def test_real_reader_restores_inline_and_composite_powers_in_teacher_photo(self):
         from pathlib import Path
@@ -322,6 +330,14 @@ class FindingRulesTests(TestCase):
 
 
 class MathTests(TestCase):
+    def test_exact_numeric_radicals_and_factorials(self):
+        for expected, actual, points in [("120","5!",2), ("6!", "120",0), ("0!", "1",2),
+                ("√8","2√2",2), ("-√8","2√2",0), ("0√2","0",2),
+                ("6", r"2\sqrt{9}",2), ("23",r"2\sqrt{9}",0), ("1","100000!",None)]:
+            with self.subTest(actual=actual, expected=expected):
+                q = Question(question_type="numeric", expected_answer=expected, rubric={}, max_score=2)
+                self.assertEqual(grade(q,actual).score, points)
+
     def test_exact_equivalence_and_bounded_input(self):
         self.assertIs(equivalent("2 = 6 - x", "x = 4"), True)
         self.assertIs(equivalent("0.5 + 1/3", "5/6"), True)
@@ -347,7 +363,7 @@ class MathTests(TestCase):
         self.assertEqual(wrong.score, 0)
         self.assertFalse(wrong.review_required)
         self.assertEqual(grade(question, "Respuesta final: 3").score, 2)
-        for text in ("x = ?", "x ="):
+        for text in ("x = ?", "x =", "x"):
             with self.subTest(text=text):
                 unresolved = grade(question, text)
                 self.assertIsNone(unresolved.score)
@@ -362,6 +378,26 @@ class MathTests(TestCase):
         self.assertEqual(grade(question, procedure + "x^6/3+x^4+x^2+C").score, 5)
         self.assertEqual(grade(question, procedure + "x^6/3+x^4+x^2").score, 2)
         self.assertIsNone(grade(question, procedure + "x^6/3+x^4+x^2+C", ambiguous=True).score)
+
+    def test_weighted_steps_reserve_matches_for_each_reference_line(self):
+        from backend.app.grading import display_transcription
+
+        steps = ["(2³·4²)÷2⁴+3²", "(2³·(2²)²)÷2⁴+3²", "(2³·2⁴)÷2⁴+3²",
+                 "2³⁺⁴÷2⁴+3²", "2⁷÷2⁴+3²", "2⁷⁻⁴+3²", "2³+9", "8+9", "17"]
+        question = Question(question_type="numeric", expected_answer=steps[-1], max_score=20,
+                            rubric={"problem": steps[0], "answer_points": 4, "steps": steps})
+
+        result = grade(question, "\n".join(steps))
+        self.assertEqual(result.score, 20)
+        self.assertEqual([item.evidence for item in result.criteria_results], steps[:-1])
+        self.assertEqual(grade(question, steps[0]).score, 0)
+
+        missing = steps[:2] + steps[3:]
+        result = grade(question, "\n".join(missing))
+        self.assertEqual(result.score, 18)
+        self.assertIsNone(result.criteria_results[2].evidence)
+        self.assertEqual(result.criteria_results[-1].evidence, "8+9")
+        self.assertEqual(display_transcription("8+9\n8+9\n17").splitlines(), ["8+9", "8+9", "17"])
 
     def test_modeling_distinguishes_equation_from_solution(self):
         question = Question(question_type="modeling", expected_answer="2x + 3 = 11",
@@ -517,6 +553,8 @@ class PostgresFlowTests(TestCase):
         self.request("POST", "/submissions", 415, files={"file": ("prueba.png", b"fake", "image/png")}, data=data)
         with patch("backend.app.provider.extract", side_effect=RuntimeError("provider offline")):
             item = self.request("POST", "/submissions", 202, files={"file": ("prueba.png", png, "image/png")}, data=data)
+            self.assertEqual(item["processing_status"], "pending")
+            self.request("POST", f"/assessments/{self.baseline}/grade", 202)
         item_id = item["id"]
         failure = self.request("GET", f"/submissions/{item_id}/analysis")
         self.assertEqual(failure["submission"]["processing_status"], "failed")

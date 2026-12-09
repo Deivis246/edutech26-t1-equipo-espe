@@ -2,7 +2,9 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, model_validator
+
+from .math_notation import clean_procedure_steps, strip_continuation_equals
 
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
@@ -109,6 +111,10 @@ class Rubric(Model):
     partial_credit: bool = False
     criteria: list[Criterion] = Field(default_factory=list, max_length=12)
 
+    @field_serializer("steps", when_used="json")
+    def serialize_steps(self, steps: list[str]) -> list[str]:
+        return clean_procedure_steps(steps)
+
 
 class QuestionInput(Model):
     statement: Text
@@ -154,6 +160,10 @@ class QuestionView(QuestionInput):
     position: int
     rubric_version: int
     reference_image_url: str | None = None
+
+    @field_serializer("expected_answer", when_used="json")
+    def serialize_expected_answer(self, answer: str) -> str:
+        return answer if self.question_type == "theoretical" else strip_continuation_equals(answer)
 
 
 class AssessmentInput(Model):

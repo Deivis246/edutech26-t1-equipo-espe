@@ -9,6 +9,7 @@ import re
 from threading import Lock
 import unicodedata
 
+from .math_notation import clean_procedure_steps, strip_continuation_equals
 from .schemas import OCRAnswer, OCRResult, QuestionPhotoDraft, TheoreticalPhotoDraft
 
 
@@ -96,7 +97,7 @@ def parse_question_photo_text(text):
         else:
             value = re.sub(r"^[\s:;.-]+", "", value).strip()
             if field in {"problem", "expected_answer", "procedure"}:
-                value = "\n".join(format_formula(line) for line in value.splitlines())
+                value = "\n".join(format_formula(line) for line in clean_procedure_steps(value.splitlines()))
         values[field] = value
 
     return QuestionPhotoDraft(
@@ -1171,10 +1172,7 @@ def _group_rows(boxes, image=None, *, math_layout=True):
 
 
 def rendered_line(parts):
-    text = " ".join(text for _, text, _ in parts)
-    # En procedimientos cada renglón suele comenzar con "=". OCR a veces lo
-    # lee como 二/≡; omite solo ese prefijo aislado, nunca un igual interno.
-    return re.sub(r"^\s*(?:(?:=|＝|≡|二)\s*)+", "", text).strip()
+    return strip_continuation_equals(written_line(parts))
 
 
 def transcribe_photo(file, mime):
@@ -1226,7 +1224,7 @@ class _AnswerBlocks:
                     self.uncertain.add(num)
                 self.seen_markers.add(num)
                 self.identified.add(num)
-                line = content
+                line = content if writing else strip_continuation_equals(content)
             current = self.current
             if current in numbers and (getattr(parts, "ambiguous", False) or
                                        (num in numbers and min(score for _, _, score in parts) < threshold)):
@@ -1423,8 +1421,7 @@ def _draft_from_block_text(text: str, crop_image, preferred_type: str = "auto") 
 
     parsed = parse_question_photo_text(text)
     if parsed.statement or parsed.expected_answer or parsed.procedure or parsed.problem:
-        steps = [(_marker(s.strip())[1] or s.strip()).strip() for s in parsed.procedure.splitlines() if s.strip()]
-        steps = [s for s in steps if s]
+        steps = clean_procedure_steps([_marker(step)[1] or step for step in parsed.procedure.splitlines() if step])
         ans_pts = _parse_number_or(parsed.answer_points, 1.0 if not steps else 0.5)
         proc_pts = _parse_number_or(parsed.procedure_points, 0.5 if steps else 0.0)
         if steps and proc_pts <= 0:
@@ -1449,7 +1446,7 @@ def _draft_from_block_text(text: str, crop_image, preferred_type: str = "auto") 
 
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     first = re.sub(r"^\s*(?:pregunta|ejercicio)?\s*[1-9]\d?\s*[.:)：、-]?\s*", "", lines[0], flags=re.I) if lines else "Pregunta de referencia"
-    rest = [format_formula(ln) for ln in lines[1:]]
+    rest = [format_formula(ln) for ln in clean_procedure_steps(lines[1:])]
     expected = rest[-1] if rest else (first or "Por completar")
     if "=" in expected:
         expected = expected.split("=")[-1].strip() or expected

@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from sympy import Poly, Rational, Symbol
 from sympy.polys.polyerrors import PolynomialError
 
+from .math_notation import clean_procedure_steps, strip_continuation_equals
 from .models import Question
 from .schemas import Criterion, CriterionResult, Rubric
 
 
-ENGINE_VERSION = "1.6.1"
+ENGINE_VERSION = "1.7.1"
 THEORETICAL_ENGINE_VERSION = "theoretical-1"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
@@ -44,11 +45,12 @@ def latex_to_plain_math(text: str) -> str:
         if updated == cleaned:
             break
         cleaned = updated
-    cleaned = re.sub(
-        r"\\sqrt\s*\{\s*(\d+)\s*\}",
-        lambda match: str(math.isqrt(int(match[1]))) if math.isqrt(int(match[1])) ** 2 == int(match[1]) else match[0],
-        cleaned,
-    )
+    def perfect_square(match):
+        n = int(match[1])
+        root = math.isqrt(n)
+        return f"({root})" if root * root == n else match[0]
+
+    cleaned = re.sub(r"\\sqrt\s*\{\s*(\d{1,8})\s*\}", perfect_square, cleaned)
     cleaned = re.sub(r"\s*\^\s*\{\s*([0-6])\s*\}", r"^\1", cleaned)
     cleaned = re.sub(r"\s*\^\s*\{([^{}]+)\}", lambda match: f"^({match[1].strip()})", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
@@ -184,10 +186,17 @@ def equivalent(candidate: str, reference: str) -> bool | None:
 
 def final_match(question: Question, final: str) -> bool | None:
     """Devuelve False para una respuesta incorrecta y None si no se puede comparar."""
-    reference = question.expected_answer
-    final = FINAL_LABEL.sub("", final)
+    reference = strip_continuation_equals(question.expected_answer)
+    final = strip_continuation_equals(FINAL_LABEL.sub("", final))
     if compact_math(final) == compact_math(reference):
         return True
+    if question.question_type in {"equation", "modeling"} and SUBSCRIPT_X.sub("x", final).casefold() == "x":
+        return None  # «x =» queda como «x» y aún no indica una solución.
+    if question.question_type in {"numeric", "expression"}:
+        actual = _exact_numeric_form(final)
+        expected = _exact_numeric_form(reference)
+        if actual is not None and expected is not None:
+            return actual == expected
     constant_ending = r"(.+?)[+-]c"
     target = re.fullmatch(constant_ending, "".join(reference.lower().split()))
     if target and question.question_type in {"numeric", "expression", "open_response"}:
@@ -249,6 +258,27 @@ def final_match(question: Question, final: str) -> bool | None:
     return actual_kind == target_kind and actual == target
 
 
+def _exact_numeric_form(text):
+    """Representa el signo y el cuadrado de un radical numérico simple de forma exacta."""
+    value = compact_math(text)
+    factorial = re.fullmatch(r"(\d{1,2})!", value)
+    if factorial and int(factorial[1]) <= 20:
+        n = math.factorial(int(factorial[1]))
+        return 1, n * n
+    radical = re.fullmatch(r"([+-]?)(?:(\d{1,6})\*?)?(?:√|\\sqrt)"
+                           r"(?:\{(\d{1,8})\}|\((\d{1,8})\)|(\d{1,8}))", value)
+    if radical:
+        coefficient = int(radical[2] or "1")
+        square = coefficient ** 2 * int(radical[3] or radical[4] or radical[5])
+        if not square:
+            return 0, 0
+        return (-1 if radical[1] == "-" else 1), square
+    if re.fullmatch(r"[+-]?\d{1,19}", value):
+        n = int(value)
+        return (n > 0) - (n < 0), n * n
+    return None
+
+
 def lines(text: str) -> list[str]:
     return [step.strip() for step in re.split(r"[\n;]", text) if step.strip()]
 
@@ -276,8 +306,7 @@ def grading_lines(text: str, problem: str = "") -> list[str]:
 def repair_lines(text: str) -> list[str]:
     expanded = IMPLICATION_ARROWS.sub("\n", text)
     raw_steps = [line.strip() for line in expanded.splitlines() if line.strip()] if "\n" in expanded else lines(expanded)
-    steps = [latex_to_plain_math(line) for line in raw_steps]
-    steps = [line for line in steps if line]
+    steps = clean_procedure_steps([latex_to_plain_math(line) for line in raw_steps])
     repaired = []
     for index, step in enumerate(steps):
         step = re.sub(r"([x)])\s*([0-6])(?=\s*(?:$|[+\-*/=)]))", r"\1^\2", step,
@@ -300,18 +329,8 @@ def repair_lines(text: str) -> list[str]:
 
 
 def display_transcription(text: str) -> str:
-    """Limpia repeticiones visibles y artefactos, manteniendo la copia inicial del problema."""
-    repaired = repair_lines(text)
-    if not repaired:
-        return ""
-    first, rest = repaired[0], []
-    seen = {compact_math(first)}
-    for step in reversed(repaired[1:]):
-        key = compact_math(step)
-        if key and key not in seen:
-            seen.add(key)
-            rest.append(step)
-    return "\n".join([first, *reversed(rest)])
+    """Limpia artefactos y conserva los pasos en el orden de la entrega."""
+    return "\n".join(repair_lines(text))
 
 
 def compact_math(text: str) -> str:
@@ -332,11 +351,12 @@ def same_expression(candidate: str, reference: str) -> bool:
 
 
 def criterion_matches(step: str, criterion: Criterion) -> bool:
+    reference = strip_continuation_equals(criterion.expected_step)
     if criterion.match_rule == "equivalent":
-        return equivalent(step, criterion.expected_step) is True
+        return equivalent(step, reference) is True
     # A procedural checkpoint needs its actual form, e.g. 3/6 + 2/6 rather than the final 5/6.
     return "".join(step.translate(TRANSLATION).split()).casefold() == "".join(
-        criterion.expected_step.translate(TRANSLATION).split()
+        reference.translate(TRANSLATION).split()
     ).casefold()
 
 
@@ -367,8 +387,9 @@ def grade(question: Question, text: str, *, ambiguous: bool = False, review_reas
     if question.question_type == "theoretical":
         return grade_theoretical(question, text)
     rubric = Rubric.model_validate(question.rubric)
-    steps = grading_lines(text, rubric.problem)
-    if not steps:
+    steps = repair_lines(text) if rubric.answer_points is not None else grading_lines(text, rubric.problem)
+    only_problem = len(steps) == 1 and rubric.problem and compact_math(steps[0]) == compact_math(rubric.problem)
+    if not steps or only_problem:
         return Grade(0, False, "Respuesta en blanco confirmada.", "respuesta_en_blanco", [])
 
     final = steps[-1]
@@ -421,29 +442,43 @@ def grade(question: Question, text: str, *, ambiguous: bool = False, review_reas
 
 def weighted_grade(question, rubric, steps, matches):
     def normalize(line):
-        return "".join(line.translate(TRANSLATION).casefold().split()).replace(";", ",").replace("**", "^")
+        return compact_math(strip_continuation_equals(line)).replace(";", ",")
 
     process_points = question.max_score - rubric.answer_points
-    available = list(steps[:-1])
-    results = []
-    count = 0
-    references = rubric.steps[:]
+    references = clean_procedure_steps(rubric.steps)
     if len(references) > 1 and normalize(references[-1]) == normalize(question.expected_answer):
         references.pop()
-    for index, reference in enumerate(references, 1):
-        match = next((i for i, line in enumerate(available)
-                      if normalize(line) == normalize(reference)), None)
-        if match is None:
-            match = next((i for i, line in enumerate(available)
-                          if same_expression(line, reference)), None)
-        evidence = available.pop(match) if match is not None else None
-        count += int(evidence is not None)
-        results.append(CriterionResult(label=f"Paso {index}", status="verified" if evidence else "not_verified",
-                                       points=process_points / len(references) if evidence else 0, evidence=evidence))
+    reference_keys = [normalize(reference) for reference in references]
+    available = [(normalize(line), line) for line in steps[:-1]]
+    problem = normalize(rubric.problem)
+    if available and problem and available[0][0] == problem and problem not in reference_keys:
+        available.pop(0)
+
+    # Reserva las coincidencias directas de toda la rúbrica antes de usar
+    # equivalencias: dos pasos pueden dar el mismo valor y ser pasos distintos.
+    evidence = [None] * len(references)
+    used_forms = set()
+    for index, reference_key in enumerate(reference_keys):
+        match = next((i for i, (key, _) in enumerate(available) if key == reference_key), None)
+        if match is not None:
+            key, evidence[index] = available.pop(match)
+            used_forms.add(key)
+    for index, reference in enumerate(references):
+        if evidence[index] is not None:
+            continue
+        match = next((i for i, (key, line) in enumerate(available)
+                      if key not in used_forms and same_expression(line, reference)), None)
+        if match is not None:
+            key, evidence[index] = available.pop(match)
+            used_forms.add(key)
+
+    points_per_step = process_points / len(references) if references else 0
+    results = [CriterionResult(label=f"Paso {index}", status="verified" if line is not None else "not_verified",
+                               points=points_per_step if line is not None else 0, evidence=line)
+               for index, line in enumerate(evidence, 1)]
     if matches is None and rubric.answer_points:
         return Grade(None, True, UNREADABLE_FINAL, None, results)
     score = rubric.answer_points if matches else 0
-    if references:
-        score += process_points * count / len(references)
+    score += points_per_step * sum(line is not None for line in evidence)
     return Grade(min(question.max_score, round(score, 6)), False, steps[-1],
                  None if score >= question.max_score else "procedimiento_incompleto" if matches else "resultado_no_equivalente", results)
