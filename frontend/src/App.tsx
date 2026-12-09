@@ -128,7 +128,7 @@ function ExamLayout() {
   if (query.isPending) return <Loading label="Cargando evaluación…" />
   if (!query.data) return <ErrorBox error={query.error} />
   const exam = query.data
-  const isViewportTab = /\/evaluaciones\/[^/]+\/(configuracion|entregas|hallazgos|comparativa)\/?$/.test(pathname)
+  const isViewportTab = /\/evaluaciones\/[^/]+\/(configuracion|entregas|comparativa)\/?$/.test(pathname)
   return <div className={`stack page-stack exam-layout${isViewportTab ? ' exam-layout-viewport' : ''}`}>
     <div className="detail-heading">
       <Link className="back-link" to="/evaluaciones"><Icon name="caret-left" /> Evaluaciones</Link>

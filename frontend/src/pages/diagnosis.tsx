@@ -121,15 +121,8 @@ export function Findings() {
     return () => window.clearTimeout(timer)
   }, [started])
   const [filter, setFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'accepted'>('all')
-  const [section, setSection] = useState<'findings' | 'groups'>('findings')
   const all = diagnosis.data?.findings ?? []
-  const visible = all.filter(item => {
-    if (filter !== 'all' && item.student_id !== filter) return false
-    if (statusFilter === 'pending') return item.status === 'pending_review' || item.status === 'proposed' || item.status === 'needs_more_evidence'
-    if (statusFilter === 'accepted') return item.status === 'accepted'
-    return true
-  })
+  const visible = all.filter(item => filter === 'all' || item.student_id === filter)
   const expected = visible.filter(item => item.finding_type === 'expected_skill_gap')
   const additional = visible.filter(item => item.finding_type === 'additional_prerequisite_gap')
   const groups = diagnosis.data?.groups ?? []
@@ -137,100 +130,52 @@ export function Findings() {
   const missing = groups.some(group => group.status === 'approved' && !items.some(item => item.group_id === group.id))
   const canRegenerate = items.some(item => item.can_regenerate && groups.some(group => group.id === item.group_id && group.status === 'approved'))
   const generating = started && (missing || canRegenerate)
-  const pendingCount = all.filter(item => item.status === 'pending_review' || item.status === 'proposed').length
-
-  return <div className="stack exam-tab-viewport">
-    <section className="surface exam-tab-card">
-      <SectionTitle
-        title="Auditoría de aprendizajes"
-        detail={`${all.length} hallazgos (${pendingCount} por validar) · ${groups.length} grupos por dificultad`}
-        action={<div className="actions actions-nowrap">
-          {section === 'groups' && (
-            <button type="button" className="button button-primary button-xs" disabled={(!missing && !canRegenerate) || request.isPending || generating}
-              onClick={() => {
-                setStarted(true)
-                request.mutate({ path: `/assessments/${exam.id}/recommendations/generate` }, { onError: () => setStarted(false) })
-              }}><Icon name="lightbulb" />Generar recomendaciones</button>
-          )}
-          <button type="button" className="button button-secondary button-xs"
-            disabled={refresh.isPending || diagnosis.isFetching || recommendations.isFetching || interventions.isFetching}
+  return <div className="stack">
+    <section className="surface padded stack">
+      <SectionTitle title="Hallazgos de aprendizaje" detail="Consulta los resultados, el procedimiento reconocido y las actividades sugeridas para verificar cada hallazgo."
+        action={<button className="button button-secondary" disabled={refresh.isPending || diagnosis.isFetching}
+          onClick={() => refresh.mutate({ path: `/assessments/${exam.id}/diagnosis/refresh` })}>
+          <Icon name="arrow-clockwise" />{refresh.isPending ? 'Actualizando…' : 'Actualizar'}</button>} />
+      {all.length > 0 && <Field label="Filtrar por estudiante"><select value={filter} onChange={event => setFilter(event.target.value)}>
+        <option value="all">Todos los estudiantes</option>
+        {(students.data ?? []).map(student => <option key={student.id} value={student.id}>{student.display_name}</option>)}
+      </select></Field>}
+    </section>
+    <ErrorBox error={refresh.error ?? diagnosis.error ?? students.error} />
+    {diagnosis.isPending && <Loading />}
+    {diagnosis.isSuccess && !visible.length && <section className="surface">
+      <Empty icon="magnifying-glass" title="Sin hallazgos para mostrar"
+        detail={all.length ? 'El estudiante seleccionado aún no tiene hallazgos en esta evaluación.'
+          : 'Aquí aparecen los resultados incorrectos y los pasos sin comprobar de las entregas calificadas.'}
+        action={<ButtonLink to={examPath(exam.id, 'entregas')} variant="secondary">Ver entregas</ButtonLink>} />
+    </section>}
+    {expected.length > 0 && <section className="stack"><SectionTitle title="Resultados y procedimiento" />
+      <div className="cards-grid">{expected.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
+    </section>}
+    {additional.length > 0 && <section className="stack"><SectionTitle title="Hipótesis sobre prerrequisitos" />
+      <div className="cards-grid">{additional.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
+    </section>}
+    <section className="stack">
+      <SectionTitle title="Grupos por dificultad" detail="Los estudiantes con la misma falencia se agrupan automáticamente. Cada grupo tiene su recomendación personalizada."
+        action={<div className="actions">
+          <button type="button" className="button button-secondary" disabled={recommendations.isFetching || interventions.isFetching}
+            onClick={() => { void recommendations.refetch(); void interventions.refetch() }}><Icon name="arrow-clockwise" />Actualizar</button>
+          <button type="button" className="button button-primary" disabled={(!missing && !canRegenerate) || request.isPending || generating}
             onClick={() => {
-              refresh.mutate({ path: `/assessments/${exam.id}/diagnosis/refresh` })
-              void recommendations.refetch()
-              void interventions.refetch()
-            }}>
-            <Icon name="arrow-clockwise" />{refresh.isPending ? 'Actualizando…' : 'Actualizar'}
-          </button>
-        </div>}
-      />
-      <div className="compact-toolbar">
-        <div className="subtabs" role="tablist" aria-label="Secciones de auditoría">
-          <button type="button" role="tab" aria-selected={section === 'findings'}
-            className={`subtab${section === 'findings' ? ' active' : ''}`}
-            onClick={() => setSection('findings')}>
-            <Icon name="magnifying-glass" />Hallazgos ({all.length})
-          </button>
-          <button type="button" role="tab" aria-selected={section === 'groups'}
-            className={`subtab${section === 'groups' ? ' active' : ''}`}
-            onClick={() => setSection('groups')}>
-            <Icon name="users-three" />Grupos y refuerzo ({groups.length})
-          </button>
-        </div>
-        {section === 'findings' && all.length > 0 && (
-          <div className="comparison-controls">
-            <select aria-label="Filtrar por estudiante" value={filter} onChange={event => setFilter(event.target.value)}>
-              <option value="all">Todos los estudiantes</option>
-              {(students.data ?? []).map(student => <option key={student.id} value={student.id}>{student.display_name}</option>)}
-            </select>
-            <select aria-label="Filtrar por estado" value={statusFilter} onChange={event => setStatusFilter(event.target.value as 'all' | 'pending' | 'accepted')}>
-              <option value="all">Todos los estados</option>
-              <option value="pending">Por validar</option>
-              <option value="accepted">Aceptados</option>
-            </select>
-          </div>
-        )}
-      </div>
-      {(refresh.error || diagnosis.error || students.error || request.error || recommendations.error || interventions.error || generating) && (
-        <div className="exam-tab-notices">
-          {generating && <Notice>Preparando una recomendación específica para cada grupo…</Notice>}
-          <ErrorBox error={refresh.error ?? diagnosis.error ?? students.error ?? request.error ?? recommendations.error ?? interventions.error} />
-        </div>
-      )}
-      <div className="exam-tab-scroll exam-tab-body">
-        {section === 'findings' ? (
-          <>
-            {diagnosis.isPending && <Loading />}
-            {diagnosis.isSuccess && !visible.length && (
-              <Empty icon="magnifying-glass" title="Sin hallazgos para mostrar"
-                detail={all.length ? 'No hay hallazgos que coincidan con el filtro seleccionado.'
-                  : 'Aquí aparecen los resultados incorrectos y los pasos sin comprobar de las entregas calificadas.'}
-                action={<ButtonLink to={examPath(exam.id, 'entregas')} variant="secondary">Ver entregas</ButtonLink>} />
-            )}
-            {expected.length > 0 && <section className="stack">
-              <SectionTitle title="Resultados y procedimiento" detail={`${expected.length} hallazgo(s)`} />
-              <div className="cards-grid">{expected.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
-            </section>}
-            {additional.length > 0 && <section className="stack">
-              <SectionTitle title="Hipótesis sobre prerrequisitos" detail={`${additional.length} hipótesis`} />
-              <div className="cards-grid">{additional.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
-            </section>}
-          </>
-        ) : (
-          groups.length ? (
-            <div className="reinforcement-grid">
-              {groups.map(group => {
-                const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status !== 'rejected'
-                  && (item.status === 'accepted' || (item.confidence ?? 0) >= 0.75)).map(item => item.student_id))]
-                return <GroupCard key={group.id + ':' + group.student_ids.join(',')} group={group} supported={supported} students={students.data ?? []} id={exam.id}
-                  recommendation={items.find(item => item.group_id === group.id)} interventions={interventions.data ?? []} />
-              })}
-            </div>
-          ) : (
-            <Empty icon="users-three" title="Aún no hay grupos para mostrar"
-              detail="Acepta o revisa hallazgos para agrupar automáticamente a los estudiantes con dificultades en común." />
-          )
-        )}
-      </div>
+              setStarted(true)
+              request.mutate({ path: `/assessments/${exam.id}/recommendations/generate` }, { onError: () => setStarted(false) })
+            }}><Icon name="lightbulb" />Generar recomendaciones</button>
+        </div>} />
+      {generating && <Notice>Preparando una recomendación específica para cada grupo…</Notice>}
+      <ErrorBox error={request.error ?? recommendations.error ?? interventions.error} />
+      {diagnosis.data?.groups.length ? <div className="stack">
+        {diagnosis.data.groups.map(group => {
+          const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status !== 'rejected'
+            && (item.status === 'accepted' || (item.confidence ?? 0) >= 0.75)).map(item => item.student_id))]
+          return <GroupCard key={group.id + ':' + group.student_ids.join(',')} group={group} supported={supported} students={students.data ?? []} id={exam.id}
+            recommendation={items.find(item => item.group_id === group.id)} interventions={interventions.data ?? []} />
+        })}
+      </div> : <section className="surface"><Empty icon="users-three" title="Aún no hay grupos para mostrar" /></section>}
     </section>
   </div>
 }
