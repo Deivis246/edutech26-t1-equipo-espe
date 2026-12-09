@@ -362,6 +362,11 @@
   .segmented button { display: inline-flex; align-items: center; min-height: 34px; gap: .45rem; border: 1px solid transparent; padding: .3rem .65rem; color: var(--muted); background: transparent; border-radius: 4px; font-size: .84rem; font-weight: 600; }
   .segmented button[aria-pressed="true"] { color: var(--primary); background: #ffffff; border-color: #C7DAEC; }
   .evidence-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: .65rem .75rem; border-radius: 4px; background: #F2F7FC; color: #24384B; border-left: 3px solid var(--primary); font-family: 'Cascadia Mono', Consolas, monospace; font-size: .86rem; min-height: 2.5rem; }
+  .evidence-text.answer-correct { background: #E3F6F0; color: #17493C; border-left-color: #0E7C5F; }
+  .evidence-text.answer-incorrect { background: #FCE8E8; color: #742C30; border-left-color: #B53E43; }
+  .step-comparison-list { list-style: none; margin: 0; padding: 0; }
+  .step-comparison-list h4 { margin: 0; }
+  .step-comparison-label { display: block; font-weight: 600; margin-bottom: .25rem; }
   .evidence-additional { border-top: 3px solid var(--ea-amber); }
   .evidence-additional .evidence-text { background: #FFF8EA; border-left-color: var(--ea-amber); }
   .study-resource-section { gap: .38rem; }

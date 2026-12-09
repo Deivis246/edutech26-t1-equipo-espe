@@ -307,24 +307,28 @@ def structured(settings: Settings, model: str, instructions: str, content: list[
 
 
 def extract(settings: Settings, path, mime: str, questions) -> OCRResult:
-    if settings.demo_mock_ai:
+    questions = list(questions)
+    math_questions = [q for q in questions if getattr(q, "question_type", None) != "theoretical"]
+    if settings.demo_mock_ai or not math_questions:
         return local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
     try:
-        vision = extract_with_vision(settings, path, mime, questions)
+        vision = extract_with_vision(settings, path, mime, math_questions)
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Visión no disponible; se usará OCR local (%s)", type(exc).__name__)
         return local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
 
     expected_ids = {q.id for q in questions}
-    recognized_ids = {a.question_id for a in vision.answers if a.text and a.question_id in expected_ids}
+    math_ids = {q.id for q in math_questions}
+    recognized_ids = {a.question_id for a in vision.answers if a.text and a.question_id in math_ids}
     missing = expected_ids - recognized_ids
     if missing:
         try:
-            local = local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold)
+            local = local_ocr.extract(path, mime, questions, threshold=settings.ocr_confidence_threshold,
+                                      answer_ids=missing)
         except (OSError, ValueError, RuntimeError) as exc:
             logger.warning("No se pudo completar la transcripción con OCR local (%s)", type(exc).__name__)
-            return vision
-        answers = [answer for answer in vision.answers if answer.question_id not in missing]
+            return OCRResult(answers=[answer for answer in vision.answers if answer.question_id in math_ids])
+        answers = [answer for answer in vision.answers if answer.question_id in recognized_ids]
         answers.extend(answer for answer in local.answers if answer.question_id in missing)
         return OCRResult(answers=answers)
     return vision

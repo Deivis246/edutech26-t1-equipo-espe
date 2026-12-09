@@ -533,6 +533,55 @@ class PostgresFlowTests(TestCase):
         self.request("POST", f'/analysis/{ambiguous["id"]}/review', json={"corrected_text": "5/6"})
         self.assertEqual(self.request("GET", f"/submissions/{item_id}/analysis")["total_score"], 8)
 
+    def test_mixed_photo_grading_and_written_transcription_review(self):
+        from pathlib import Path
+        from backend.app import provider
+
+        exam = self.request("POST", "/assessments", 201, json={
+            "class_id": COURSE_ID, "title": "Evaluación mixta de prueba", "grade_scale": 8,
+            "subject": "Ciencias", "topic": "Lectura y cálculo", "level": "Secundaria",
+        })
+        exam_id = exam["id"]
+        references = [
+            ("theoretical", "La fotosíntesis produce oxígeno."), ("numeric", "4"),
+            ("theoretical", "El agua es líquida."), ("theoretical", "¿Qué cambia? Cambia la energía."),
+        ]
+        for kind, expected in references:
+            self.request("POST", f"/assessments/{exam_id}/questions", 201, json={
+                "statement": "Responde la pregunta indicada.", "question_type": kind,
+                "expected_answer": expected, "max_score": 2, "skill": "general",
+            })
+        self.request("POST", f"/assessments/{exam_id}/publish")
+        photo = (Path(__file__).parent / "fixtures" / "mixed-submission-writing.png").read_bytes()
+
+        def upload(student):
+            item = self.request("POST", "/submissions", 202, files={"file": ("entrega.png", photo, "image/png")},
+                                data={"assessment_id": exam_id, "student_id": student})
+            self.request("POST", f"/assessments/{exam_id}/grade", 202)
+            return f'/submissions/{item["id"]}/analysis'
+
+        result = self.request("GET", upload("est-01"))
+        self.assertEqual([answer["score"] for answer in result["results"]], [2, 2, 0, 2])
+        self.assertEqual(result["total_score"], 6)
+        self.assertFalse(any(item["needs_regrade"] for item in self.request("GET", f"/assessments/{exam_id}/submissions")))
+        self.assertEqual(self.request("GET", f"/assessments/{exam_id}/findings"), [])
+
+        real_extract = provider.extract
+
+        def ambiguous_extraction(*args):
+            extracted = real_extract(*args)
+            extracted.answers[0].ambiguous = True
+            return extracted
+
+        with patch("backend.app.provider.extract", side_effect=ambiguous_extraction):
+            analysis_path = upload("est-02")
+        result = self.request("GET", analysis_path)
+        self.assertEqual(result["submission"]["processing_status"], "needs_review")
+        self.assertEqual([answer["score"] for answer in result["results"]], [None, 2, 0, 2])
+        question = result["results"][0]
+        self.request("POST", f'/analysis/{question["id"]}/review', json={"corrected_text": references[0][1]})
+        self.assertEqual(self.request("GET", analysis_path)["total_score"], 6)
+
     def test_draft_publication_and_incompatible_level(self):
         suggestions = self.request("POST", "/skills/suggestions", json={"statement": "Calcula 1/2 + 1/3."})
         self.assertEqual(suggestions[0]["skill_id"], "suma_fracciones")

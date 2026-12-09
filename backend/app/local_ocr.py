@@ -1,16 +1,20 @@
 """Transcripción local de entregas numeradas. El docente confirma la notación."""
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+import logging
+from pathlib import Path
 import re
 from threading import Lock
 import unicodedata
 
-from .schemas import OCRAnswer, OCRResult, QuestionPhotoDraft
+from .schemas import OCRAnswer, OCRResult, QuestionPhotoDraft, TheoreticalPhotoDraft
 
 
 _engine_lock = Lock()
+_writing_engine_lock = Lock()
+logger = logging.getLogger(__name__)
 _SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 _TO_SUPERSCRIPT = str.maketrans("0123456789", _SUPERSCRIPTS)
 _POWER_TO_SUPERSCRIPT = str.maketrans("0123456789+-−", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻")
@@ -114,10 +118,85 @@ def extract_question_photo(file, mime):
     return parse_question_photo_text(text)
 
 
+_THEORETICAL_PHOTO_HEADER = re.compile(
+    r"(Pregunta(?:\s+[0-9]{1,2})?|Respuesta(?:\s+(?:esperada|de referencia))?|Puntaje)"
+    r"(?:\s*[:：]\s*(.*))?", re.IGNORECASE,
+)
+_THEORETICAL_PHOTO_SCORE = re.compile(r"([0-9]+(?:[.,][0-9]+)?)(?:\s*(?:puntos?|pts?\.?))?", re.IGNORECASE)
+
+
+def parse_theoretical_photo_text(text: str) -> list[TheoreticalPhotoDraft]:
+    labels = {"pregunta": "statement", "respuesta": "expected_answer", "puntaje": "max_score"}
+    blocks: list[dict[str, list[str]]] = []
+    block: dict[str, list[str]] | None = None
+    active = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        header = _THEORETICAL_PHOTO_HEADER.fullmatch(line)
+        if header:
+            label, value = header.groups()
+            active = labels[label.casefold().split()[0]]
+            if active == "statement":
+                block = {}
+                blocks.append(block)
+            if block is not None:
+                block[active] = [value] if value else []
+        elif block is not None and active is not None:
+            block[active].append(line)
+
+    drafts = []
+    for block in blocks:
+        statement = " ".join(block.get("statement", [])).strip()
+        answer = " ".join(block.get("expected_answer", [])).strip()
+        raw_score = " ".join(block.get("max_score", [])).strip()
+        match = _THEORETICAL_PHOTO_SCORE.fullmatch(raw_score)
+        score = float(match[1].replace(",", ".")) if match else None
+        if statement or answer or raw_score:
+            drafts.append(TheoreticalPhotoDraft(statement=statement, expected_answer=answer,
+                                                max_score=score if score is not None and 0 < score <= 1000 else None))
+    return drafts
+
+
+def extract_theoretical_photo(file, mime) -> list[TheoreticalPhotoDraft]:
+    from PIL import ImageOps
+
+    image = next(pages(file, mime))
+
+    def read(source):
+        return parse_theoretical_photo_text("\n".join(written_line(row) for row in read_writing_lines(source)))
+
+    def filled_fields(items):
+        return sum(bool(draft.statement) + bool(draft.expected_answer) + (draft.max_score is not None)
+                   for draft in items)
+
+    drafts = read(image)
+    if not drafts or filled_fields(drafts) < 3 * len(drafts):
+        alternate = read(ImageOps.autocontrast(image.convert("L"), cutoff=1))
+        if filled_fields(alternate) > filled_fields(drafts):
+            drafts = alternate
+    return drafts
+
+
 @lru_cache(maxsize=1)
 def engine():
     from rapidocr_onnxruntime import RapidOCR
     return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
+
+
+@lru_cache(maxsize=1)
+def writing_engine():
+    from rapidocr_onnxruntime import RapidOCR
+
+    model = Path(__file__).with_name("ocr_models") / "latin-ppocrv5.onnx"
+    return RapidOCR(rec_model_path=str(model), intra_op_num_threads=2, inter_op_num_threads=1)
+
+
+def read_writing_lines(image):
+    with _writing_engine_lock:
+        boxes, _ = writing_engine()(image)
+    return _group_rows(boxes or [], math_layout=False)
 
 
 def pages(path, mime):
@@ -1040,15 +1119,16 @@ def _attach_superscripts(fragments):
         yield fragment
 
 
-def _group_rows(boxes, image=None):
+def _group_rows(boxes, image=None, *, math_layout=True):
     fragments = []
     for box, text, confidence in boxes:
         x, y = zip(*box)
         if text.strip():
             fragments.append(_Fragment(min(x), max(x), min(y), max(y), text.strip(), confidence))
-    fragments = list(_attach_superscripts(fragments))
-    if image is not None and len(fragments) >= 2:
-        fragments = _stacked_fractions(image, fragments)
+    if math_layout:
+        fragments = list(_attach_superscripts(fragments))
+        if image is not None and len(fragments) >= 2:
+            fragments = _stacked_fractions(image, fragments)
     rows = []
     # Anclar los exponentes antes de comparar alturas evita pegarlos a la línea anterior.
     for fragment in sorted(fragments, key=lambda part: part.top):
@@ -1103,59 +1183,121 @@ def transcribe_photo(file, mime):
                       if (line := rendered_line(parts))).strip()
 
 
-def extract(path, mime, questions, *, threshold=0.75):
-    questions = list(questions)
-    numbers = {q.position: q.id for q in questions}
-    headings = defaultdict(set)
-    for q in questions:
-        title = " ".join((getattr(q, "statement", "") or "").casefold().split()).strip(" .:¿?")
-        if len(re.findall(r"[^\W\d_]{3,}", title)) >= 2:
-            headings[title].add(q.position)
-    current = next(iter(numbers)) if len(numbers) == 1 else None
-    uncertain = set()
-    seen_markers = set()
-    blocks = defaultdict(list)
-    for image in pages(path, mime):
-        for parts in read_lines(image, numbers, threshold):
+def written_line(parts):
+    return " ".join(text for _, text, _ in parts).strip()
+
+
+@dataclass
+class _AnswerBlocks:
+    current: int | None
+    uncertain: set[int] = field(default_factory=set)
+    seen_markers: set[int] = field(default_factory=set)
+    identified: set[int] = field(default_factory=set)
+    blocks: dict[int, list[tuple[str, float]]] = field(default_factory=lambda: defaultdict(list))
+
+    def add_page(self, rows, width, numbers, headings, threshold, *, writing=False):
+        render = written_line if writing else rendered_line
+        suspect = re.compile(r"[�\u3400-\u9fff]") if writing else _SUSPECT
+        for parts in rows:
             left, first, _ = parts[0]
-            line = rendered_line(parts)
+            line = render(parts)
             num, content = _marker(line)
             inferred = False
             if num is None and len(numbers) > 1:
                 header = " ".join(line.casefold().split()).strip(" .:¿?")
                 matched = headings.get(header)
                 if matched and len(matched) == 1:
-                    current = next(iter(matched))
+                    self.current = next(iter(matched))
+                    self.identified.add(self.current)
                     if getattr(parts, "ambiguous", False) or min(score for _, _, score in parts) < threshold:
-                        uncertain.add(current)
+                        self.uncertain.add(self.current)
                     continue
             # A bare left-hand number next to text can be a misread question label.
             if (len(numbers) > 1 and num is None and len(parts) > 1 and first.isascii()
-                    and first.isdigit() and len(first) <= 2 and left < image.width * .14):
-                num, content = int(first), rendered_line(parts[1:])
+                    and first.isdigit() and len(first) <= 2 and left < width * .14):
+                num, content = int(first), render(parts[1:])
                 inferred = True
             if num is not None and num not in numbers and not inferred:
-                current = None
+                self.current = None
                 continue
             if num is not None and num in numbers:
-                current = num
-                if inferred or current in seen_markers:
-                    uncertain.add(current)
-                seen_markers.add(current)
+                self.current = num
+                if inferred or num in self.seen_markers:
+                    self.uncertain.add(num)
+                self.seen_markers.add(num)
+                self.identified.add(num)
                 line = content
+            current = self.current
             if current in numbers and (getattr(parts, "ambiguous", False) or
                                        (num in numbers and min(score for _, _, score in parts) < threshold)):
-                uncertain.add(current)
+                self.uncertain.add(current)
             if current in numbers and line.strip():
                 if headings.get(" ".join(line.casefold().split()).strip(" .:¿?")) == {current}:
                     continue
-                if _SUSPECT.search(line):
-                    uncertain.add(current)
-                blocks[current].append((format_formula(line), min(score for _, _, score in parts)))
-    answers = []
-    for position, lines in blocks.items():
-        transcription = "\n".join(t for t, _ in lines)
-        answers.append(OCRAnswer(question_id=numbers[position], text=transcription[:2000],
-                                 confidence=min(conf for _, conf in lines),
-                                 ambiguous=position in uncertain or len(transcription) > 2000))
-    return OCRResult(answers=answers)
+                if suspect.search(line):
+                    self.uncertain.add(current)
+                self.blocks[current].append((line if writing else format_formula(line),
+                                             min(score for _, _, score in parts)))
+
+    def answers(self, numbers, positions):
+        answers = {}
+        for position, lines in self.blocks.items():
+            if position in positions:
+                transcription = "\n".join(text for text, _ in lines)
+                answers[position] = OCRAnswer(question_id=numbers[position], text=transcription[:2000],
+                                              confidence=min(conf for _, conf in lines),
+                                              ambiguous=position in self.uncertain or len(transcription) > 2000)
+        return answers
+
+
+def _confirmed_writing(primary, alternative, numbers, positions, threshold, *, complete):
+    main = primary.answers(numbers, positions)
+    other = alternative.answers(numbers, positions)
+    # Si falta un encabezado o una página, un bloque podría incluir líneas ajenas o estar incompleto.
+    identified = len(numbers) == 1 or (numbers.keys() <= primary.identified and numbers.keys() <= alternative.identified)
+    for position in main.keys() | other.keys():
+        first, second = main.get(position), other.get(position)
+        best = max((item for item in (first, second) if item is not None), key=lambda item: item.confidence)
+        confirmed = (complete and identified and first is not None and second is not None
+                     and not first.ambiguous and not second.ambiguous
+                     and min(first.confidence, second.confidence) >= threshold
+                     and first.text.split() == second.text.split())
+        yield best.model_copy(update={"ambiguous": not confirmed})
+
+
+def extract(path, mime, questions, *, threshold=0.75, answer_ids=None):
+    from PIL import ImageOps
+
+    questions = list(questions)
+    numbers = {q.position: q.id for q in questions}
+    requested = {num for num, id in numbers.items() if answer_ids is None or id in answer_ids}
+    theoretical = {q.position for q in questions if getattr(q, "question_type", None) == "theoretical"} & requested
+    mathematical = requested - theoretical
+    headings = defaultdict(set)
+    for q in questions:
+        title = " ".join((getattr(q, "statement", "") or "").casefold().split()).strip(" .:¿?")
+        if len(re.findall(r"[^\W\d_]{3,}", title)) >= 2:
+            headings[title].add(q.position)
+    initial = next(iter(numbers)) if len(numbers) == 1 else None
+    math = _AnswerBlocks(initial)
+    writing, contrast = _AnswerBlocks(initial), _AnswerBlocks(initial)
+    writing_complete = True
+    for image in pages(path, mime):
+        if mathematical:
+            math.add_page(read_lines(image, numbers, threshold), image.width, numbers, headings, threshold)
+        if theoretical:
+            try:
+                main = read_writing_lines(image)
+                enhanced = ImageOps.autocontrast(image.convert("L"), cutoff=1)
+                second = read_writing_lines(enhanced)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("No se pudo completar la lectura de escritura (%s)", type(exc).__name__)
+                # Una página omitida puede contener la continuación de un bloque.
+                writing_complete = False
+                continue
+            writing.add_page(main, image.width, numbers, headings, threshold, writing=True)
+            contrast.add_page(second, image.width, numbers, headings, threshold, writing=True)
+    answers = list(math.answers(numbers, mathematical).values())
+    answers.extend(_confirmed_writing(writing, contrast, numbers, theoretical, threshold, complete=writing_complete))
+    order = {id: num for num, id in numbers.items()}
+    return OCRResult(answers=sorted(answers, key=lambda answer: order[answer.question_id]))

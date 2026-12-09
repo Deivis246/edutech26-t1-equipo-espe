@@ -118,7 +118,9 @@ function SubmissionForm({ exam, students, existing, onUploaded }: {
     <Field label="Estudiante"><select required value={selected} onChange={event => setStudent(event.target.value)}>
       {available.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}
     </select></Field>
-    <Field label="Archivo de la evaluación" hint="Sube una foto clara (PNG o JPG) o un PDF con las respuestas del estudiante. En celular puedes usar directamente la cámara.">
+    <Field label="Archivo de la evaluación" hint={exam.questions.length > 1 && exam.questions.some(question => question.question_type === 'theoretical')
+      ? 'Sube una foto clara (PNG o JPG) o un PDF. Si hay varias preguntas, numera las respuestas en la hoja. Por ejemplo: 1), 2), 3).'
+      : 'Sube una foto clara (PNG o JPG) o un PDF con las respuestas del estudiante. En celular puedes usar directamente la cámara.'}>
       <input ref={fileRef} type="file" name="file" accept="image/png,image/jpeg,application/pdf"
         onChange={event => setChosenFile(event.target.files?.[0] ?? null)} />
     </Field>
@@ -214,6 +216,8 @@ function BulkSubmissionForm({ exam, students, existing, onUploaded }: {
     <Field label="Fotos de las entregas" hint="Selecciona varias fotos PNG o JPG. Cada archivo puede llamarse apellido_nombre.png o apellido_nombre.jpg; también puedes enlazarlo manualmente.">
       <input type="file" accept="image/png,image/jpeg" multiple onChange={selectFiles} />
     </Field>
+    {exam.questions.length > 1 && exam.questions.some(question => question.question_type === 'theoretical') &&
+      <p className="muted">Numera las respuestas en cada hoja para poder asignarlas a su pregunta.</p>}
     <Notice>El programa compara apellido y nombre del archivo con la lista del curso. Los enlaces ambiguos o no reconocidos se excluyen.</Notice>
     {checked.length > 0 && <div className="table-scroll"><table><thead><tr><th>Archivo</th><th>Estudiante enlazado</th><th>Resultado</th></tr></thead>
       <tbody>{checked.map(row => <tr key={row.key}>
@@ -370,10 +374,45 @@ const criterionStates: Record<string, string> = {
   verified: 'Comprobado', not_verified: 'Sin comprobar', covered_by_final_answer: 'Cubierto por la respuesta final',
 }
 
+function ProcedureResults({ result, question }: { result: QuestionAnalysis; question?: Question }) {
+  if (!result.criteria_results.length) return null
+  const rubric = question?.rubric_version === result.rubric_version ? question.rubric : undefined
+
+  return <ol className="step-comparison-list stack">{result.criteria_results.map((criterion, index) => {
+    const reference = rubric?.answer_points != null ? rubric.steps[index] : rubric?.criteria[index]?.expected_step
+    const verified = criterion.status === 'verified'
+    const covered = criterion.status === 'covered_by_final_answer'
+    const tone = verified ? 'answer-correct' : result.review_required || covered ? '' : 'answer-incorrect'
+    const studentStep = verified ? criterion.evidence : null
+    return <li className="criterion stack" key={index}>
+      <div className="row-between">
+        <h4>{criterion.label}</h4>
+        <small>{criterionStates[criterion.status] ?? criterion.status}
+          {criterion.points !== null && ` · ${number.format(criterion.points)} pts`}</small>
+      </div>
+      <div className="form-grid">
+        <div><small className="step-comparison-label">Paso del estudiante</small>
+          <pre className={`evidence-text ${tone}`}>{studentStep || (covered
+            ? 'Cubierto por la respuesta final' : 'No se encontró un paso que coincida')}</pre>
+        </div>
+        <div><small className="step-comparison-label">Paso esperado</small>
+          <pre className={`evidence-text ${reference ? 'answer-correct' : ''}`}>{reference || 'Referencia del paso no disponible'}</pre>
+        </div>
+      </div>
+    </li>
+  })}</ol>
+}
+
 function ReviewAnswer({ result, question, submissionId, examId }: { result: QuestionAnalysis; question?: Question; submissionId: string; examId: string }) {
   const save = useSave([keys.analysis(submissionId), keys.submissions(examId), keys.diagnosis(examId), keys.comparison])
   const [editing, setEditing] = useState(false)
   const [saved, setSaved] = useState(false)
+  const theoretical = question?.question_type === 'theoretical'
+  const correct = result.error_category === 'procedimiento_incompleto'
+    || (result.error_category === null && result.score !== null && result.score >= result.max_score - 1e-6)
+  const studentTone = result.review_required || result.score === null ? ''
+    : correct ? 'answer-correct' : 'answer-incorrect'
+  const studentAnswer = result.corrected_text ?? result.recognized_text
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
@@ -393,23 +432,33 @@ function ReviewAnswer({ result, question, submissionId, examId }: { result: Ques
       {result.review_required ? <Badge status="needs_review" /> : <span className="points">{number.format(result.score ?? 0)} / {number.format(result.max_score)} pts</span>}
     </div>
     <div className="form-grid">
-      <div><h4>Transcripción original</h4><pre className="evidence-text">{result.recognized_text || 'Sin texto reconocido'}</pre></div>
-      <div><h4>{result.review_required ? 'Motivo de revisión' : 'Evidencia de calificación'}</h4><pre className="evidence-text">{result.evidence || 'Sin evidencia registrada'}</pre></div>
-      {result.corrected_text !== null && <div><h4>Transcripción docente</h4><pre className="evidence-text">{result.corrected_text || 'Respuesta en blanco'}</pre></div>}
+      <div>
+        <h4>Respuesta del estudiante</h4>
+        {studentTone && <span className="sr-only">{correct ? 'Correcta' : 'Incorrecta'}</span>}
+        <pre className={`evidence-text ${studentTone}`}>{studentAnswer || (result.corrected_text !== null ? 'Respuesta en blanco' : 'Sin texto reconocido')}</pre>
+      </div>
+      <div><h4>Respuesta esperada</h4><pre className="evidence-text answer-correct">{question?.expected_answer || 'Sin respuesta esperada registrada'}</pre></div>
+      {result.corrected_text !== null && result.corrected_text !== result.recognized_text && <div>
+        <h4>Lectura original del archivo</h4><pre className="evidence-text">{result.recognized_text || 'Sin texto reconocido'}</pre>
+      </div>}
     </div>
-    {result.criteria_results.length > 0 && <ul className="compact-list in-card">{result.criteria_results.map((criterion, index) =>
-      <li key={index}><span><strong>{criterion.label}</strong>{criterion.evidence && <small>{criterion.evidence}</small>}</span>
-        <span>{criterionStates[criterion.status] ?? criterion.status}{criterion.points !== null ? ` · ${number.format(criterion.points)} pts` : ''}</span>
-      </li>)}</ul>}
+    {result.review_required && result.evidence && <div>
+      <h4>Motivo de revisión</h4><pre className="evidence-text">{result.evidence}</pre>
+    </div>}
+    <ProcedureResults result={result} question={question} />
     {!editing && <div className="actions"><button className="button button-secondary" type="button" onClick={() => { setEditing(true); setSaved(false) }}>
       <Icon name="pencil-simple" />{result.review_required ? 'Revisar respuesta' : 'Ajustar calificación'}
     </button></div>}
     {saved && <Notice tone="success">Se guardó la revisión docente.</Notice>}
     {editing && <form className="question-editor stack" onSubmit={submit}>
-      <Field label="Transcripción revisada" hint="Confirma el texto reconocido o corrige los símbolos. Si la respuesta estaba en blanco, deja el campo vacío.">
+      <Field label="Transcripción revisada" hint={theoretical
+        ? 'Confirma o corrige lo escrito en el archivo para recalcular el puntaje. Si la respuesta estaba en blanco, deja el campo vacío.'
+        : 'Confirma el texto reconocido o corrígelo. Si la respuesta estaba en blanco, deja el campo vacío.'}>
         <textarea name="text" defaultValue={result.corrected_text ?? result.recognized_text} rows={3} maxLength={2000} />
       </Field>
-      <Field label="Puntaje manual (opcional)" hint="Si ajustas el puntaje, explica el motivo."><input name="score" type="number" min={0} max={result.max_score} step="any" /></Field>
+      <Field label="Puntaje manual (opcional)" hint="Si ajustas el puntaje, explica el motivo.">
+        <input name="score" type="number" min={0} max={result.max_score} step="any" />
+      </Field>
       <Field label="Justificación"><textarea name="note" rows={2} maxLength={2000} defaultValue={result.teacher_note ?? ''} /></Field>
       <ErrorBox error={save.error} />
       <div className="actions"><button className="button button-primary" disabled={save.isPending}>Guardar revisión</button>

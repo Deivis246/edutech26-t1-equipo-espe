@@ -1,6 +1,7 @@
 import ast
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from sympy import Poly, Rational, Symbol
@@ -11,6 +12,7 @@ from .schemas import Criterion, CriterionResult, Rubric
 
 
 ENGINE_VERSION = "1.6.1"
+THEORETICAL_ENGINE_VERSION = "theoretical-1"
 X = Symbol("x")
 TOKENS = re.compile(r"\d+(?:\.\d+)?|[a-zA-Z]|\*\*|[()+*/^-]")
 TRANSLATION = str.maketrans({"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/", "⁰": "^0", "¹": "^1", "²": "^2", "³": "^3", "⁴": "^4", "⁵": "^5", "⁶": "^6", "⁷": "^7", "⁸": "^8", "⁹": "^9", "（": "(", "）": ")", "ｘ": "x", "Ｘ": "x", "＋": "+", "－": "-", "＊": "*"})
@@ -347,9 +349,23 @@ class Grade:
     criteria_results: list[CriterionResult]
 
 
+def grade_theoretical(question: Question, text: str) -> Grade:
+    def normalized(value: str) -> str:
+        return " ".join(unicodedata.normalize("NFC", value).split())
+
+    answer = normalized(text)
+    if not answer:
+        return Grade(0, False, "Respuesta en blanco confirmada.", "respuesta_en_blanco", [])
+    if answer == normalized(question.expected_answer):
+        return Grade(question.max_score, False, "La respuesta coincide con el texto esperado.", None, [])
+    return Grade(0, False, "La respuesta difiere del texto esperado.", "respuesta_teorica_distinta", [])
+
+
 def grade(question: Question, text: str, *, ambiguous: bool = False, review_reason: str | None = None) -> Grade:
     if review_reason or ambiguous:
         return Grade(None, True, review_reason or "La lectura contiene símbolos o líneas que necesitan confirmación.", None, [])
+    if question.question_type == "theoretical":
+        return grade_theoretical(question, text)
     rubric = Rubric.model_validate(question.rubric)
     steps = grading_lines(text, rubric.problem)
     if not steps:

@@ -29,7 +29,8 @@ export type Assessment = AssessmentInput & {
   baseline_assessment_id: string | null
 }
 export type Criterion = { label: string; expected_step: string; points: number; match_rule: 'step' | 'equivalent' }
-export type QuestionType = 'open_response' | 'numeric' | 'expression' | 'equation' | 'modeling'
+export type MathQuestionType = 'open_response' | 'numeric' | 'expression' | 'equation' | 'modeling'
+export type QuestionType = MathQuestionType | 'theoretical'
 export type QuestionInput = {
   statement: string
   question_type: QuestionType
@@ -48,6 +49,7 @@ export type QuestionPhotoDraft = {
   procedure_points: string
   source: 'local_ocr'
 }
+export type TheoreticalPhotoDraft = { statement: string; expected_answer: string; max_score: number | null }
 export type Question = QuestionInput & { id: string; assessment_id: string; position: number; rubric_version: number }
 export type Exam = Assessment & { questions: Question[] }
 

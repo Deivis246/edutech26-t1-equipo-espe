@@ -112,7 +112,7 @@ class Rubric(Model):
 
 class QuestionInput(Model):
     statement: Text
-    question_type: Literal["open_response", "numeric", "expression", "equation", "modeling"] = "open_response"
+    question_type: Literal["open_response", "numeric", "expression", "equation", "modeling", "theoretical"] = "open_response"
     max_score: Points
     expected_answer: Text
     skill: Code
@@ -140,6 +140,12 @@ class QuestionPhotoDraft(Model):
     answer_points: str = ""
     procedure_points: str = ""
     source: Literal["local_ocr"] = "local_ocr"
+
+
+class TheoreticalPhotoDraft(Model):
+    statement: AnswerText = ""
+    expected_answer: AnswerText = ""
+    max_score: Points | None = None
 
 
 class QuestionView(QuestionInput):

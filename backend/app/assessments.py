@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from pydantic import Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -19,7 +20,7 @@ from .models import (
 from .schemas import (
     AssessmentInput, AssessmentSummary, AssessmentView, BaselineInput, ClassificationDraft, ClassificationInput,
     ClassificationSuggestion, ConceptFields, ConceptView, CourseInput, CourseView, QuestionInput, QuestionView,
-    RelationInput, StudentInput, StudentStatusInput, StudentView,
+    RelationInput, StudentInput, StudentStatusInput, StudentView, TheoreticalPhotoDraft,
 )
 from .storage import validate_upload
 
@@ -319,19 +320,47 @@ def procedure_photo(id: UUID, db: DB, settings: Config, file: UploadFile):
         raise HTTPException(422, "No se pudo leer la imagen. Prueba con otro JPG o PNG y procura que los campos se distingan.") from exc
 
 
+@router.post("/assessments/{id}/theoretical-photo", response_model=list[TheoreticalPhotoDraft])
+def theoretical_photo(id: UUID, db: DB, settings: Config, file: UploadFile):
+    get_or_404(db, Assessment, id)
+    if file.content_type not in {"image/png", "image/jpeg"}:
+        raise HTTPException(415, "Elige una imagen JPG o PNG.")
+    validate_upload(file, settings.max_upload_mb)
+    try:
+        drafts = local_ocr.extract_theoretical_photo(file.file, file.content_type)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(422, "No se pudo leer la foto. Prueba con una imagen más clara.") from exc
+    if not drafts:
+        raise HTTPException(422, "No se reconocieron preguntas. Escribe Pregunta, Respuesta y Puntaje de arriba abajo en cada bloque.")
+    return drafts
+
+
+def save_new_questions(db, exam, payloads):
+    validate_allocation(db, exam.id, exam.grade_scale, adding=sum(payload.max_score for payload in payloads))
+    for skill in {payload.skill for payload in payloads}:
+        get_or_404(db, Concept, skill)
+    last_position = db.scalar(select(func.coalesce(func.max(Question.position), 0))
+                              .where(Question.assessment_id == exam.id))
+    if last_position + len(payloads) > 30:
+        raise HTTPException(422, "La evaluación admite hasta 30 preguntas.")
+    questions = [Question(assessment_id=exam.id, position=position, **payload.model_dump())
+                 for position, payload in enumerate(payloads, last_position + 1)]
+    db.add_all(questions)
+    exam.configuration_version += 1
+    db.commit()
+    return questions
+
+
 @router.post("/assessments/{id}/questions", response_model=QuestionView, status_code=201)
 def add_question(id: UUID, payload: QuestionInput, db: DB):
     exam = get_or_404(db, Assessment, id, lock=True)
-    validate_allocation(db, id, exam.grade_scale, adding=payload.max_score)
-    get_or_404(db, Concept, payload.skill)
-    position = db.scalar(select(func.coalesce(func.max(Question.position), 0)).where(Question.assessment_id == id)) + 1
-    if position > 30:
-        raise HTTPException(422, "La evaluación admite hasta 30 preguntas.")
-    question = Question(assessment_id=id, position=position, **payload.model_dump())
-    db.add(question)
-    exam.configuration_version += 1
-    db.commit()
+    question, = save_new_questions(db, exam, [payload])
     return question
+
+
+@router.post("/assessments/{id}/questions/batch", response_model=list[QuestionView], status_code=201)
+def add_questions(id: UUID, payload: Annotated[list[QuestionInput], Field(min_length=1, max_length=30)], db: DB):
+    return save_new_questions(db, get_or_404(db, Assessment, id, lock=True), payload)
 
 
 @router.put("/questions/{id}", response_model=QuestionView)

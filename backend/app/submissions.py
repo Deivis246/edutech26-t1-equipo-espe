@@ -4,14 +4,14 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as FormUpload
 
 from .assessments import Config, DB, get_or_404, questions_for
 from .findings import extra_candidates, replace_findings
-from .grading import ENGINE_VERSION, Grade, display_transcription, grade
+from .grading import ENGINE_VERSION, THEORETICAL_ENGINE_VERSION, Grade, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Question, Student, Submission, now
 from .processing import STALE_AFTER, apply_grade, dispatch_submission, grade_file_answer, index_file_answers, process_submission
 from .schemas import AnalysisReview, AnalysisView, SubmissionAnalysis, SubmissionInput, SubmissionView
@@ -19,6 +19,10 @@ from .storage import delete_upload, is_remote_ref, local_upload_path, read_uploa
 
 
 router = APIRouter(tags=["entregas"])
+
+outdated_engine = Analysis.engine_version != case(
+    (Question.question_type == "theoretical", THEORETICAL_ENGINE_VERSION), else_=ENGINE_VERSION,
+)
 
 
 def submission_view(item: Submission):
@@ -112,13 +116,14 @@ def list_submissions(id: UUID, db: DB):
     rows = db.scalars(select(Submission).where(Submission.assessment_id == id).order_by(Submission.submitted_at)).all()
     if not rows:
         return []
-    records = db.execute(select(Analysis.submission_id, Analysis.score, Analysis.engine_version)
+    records = db.execute(select(Analysis.submission_id, Analysis.score, outdated_engine)
+                         .join(Question, Question.id == Analysis.question_id)
                          .where(Analysis.submission_id.in_([item.id for item in rows]))).all()
     scores: dict[UUID, list[float | None]] = {}
     old_engine_ids = set()
-    for submission_id, score, engine_version in records:
+    for submission_id, score, outdated in records:
         scores.setdefault(submission_id, []).append(score)
-        if engine_version != ENGINE_VERSION:
+        if outdated:
             old_engine_ids.add(submission_id)
     max_score = sum(question.max_score for question in questions_for(db, id))
     scale = assessment.grade_scale or max_score
@@ -187,9 +192,9 @@ def regrade_submissions(id: UUID, db: DB, settings: Config, tasks: BackgroundTas
     if assessment.status != "published":
         raise HTTPException(409, "Publica la evaluación antes de recalificar entregas.")
     rows = db.scalars(select(Submission).where(Submission.assessment_id == id).with_for_update()).all()
-    old_engine_ids = set(db.scalars(select(Analysis.submission_id).where(
-        Analysis.submission_id.in_([item.id for item in rows]), Analysis.engine_version != ENGINE_VERSION
-    )).all()) if rows else set()
+    old_engine_ids = set(db.scalars(select(Analysis.submission_id)
+        .join(Question, Question.id == Analysis.question_id)
+        .where(Analysis.submission_id.in_([item.id for item in rows]), outdated_engine)).all()) if rows else set()
     queued = []
     for item in rows:
         stale_rubric = 0 < item.graded_version < assessment.configuration_version
@@ -257,7 +262,7 @@ def transcribe_missing(id: UUID, db: DB, settings: Config):
                 raise HTTPException(409, "La rúbrica cambió. Usa «Recalificar pruebas» en Entregas.")
             record.recognized_text = answer.text
             record.confidence = answer.confidence
-            record.engine_version = ENGINE_VERSION
+            record.engine_version = THEORETICAL_ENGINE_VERSION if question.question_type == "theoretical" else ENGINE_VERSION
             result = grade_file_answer(settings, question, answer)
             apply_grade(record, result)
             updated.append((record, question, result))
@@ -340,7 +345,7 @@ def review(id: UUID, payload: AnalysisReview, db: DB, settings: Config):
         text = payload.corrected_text
     result = grade(question, text)
     if changed or resolving:
-        record.corrected_text = display_transcription(text)
+        record.corrected_text = text if question.question_type == "theoretical" else display_transcription(text)
     if payload.score is not None:
         if payload.score > record.max_score or not payload.note:
             raise HTTPException(422, "El puntaje manual debe estar dentro de la rúbrica y tener una justificación.")

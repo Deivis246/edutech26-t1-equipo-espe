@@ -9,7 +9,7 @@ from . import provider
 from .assessments import get_or_404, questions_for
 from .database import database
 from .findings import extra_candidates, replace_findings
-from .grading import ENGINE_VERSION, display_transcription, grade
+from .grading import ENGINE_VERSION, THEORETICAL_ENGINE_VERSION, Grade, display_transcription, grade
 from .models import Analysis, Assessment, Finding, Submission, now
 from .schemas import TypedAnswer
 from .storage import local_upload_path
@@ -59,12 +59,12 @@ def index_file_answers(extracted, question_ids):
 
 
 def grade_file_answer(settings, question, answer):
-    if answer is None or not answer.text:
-        return grade(question, "", review_reason="No se identificó una respuesta para este ejercicio. Comprueba el archivo original.")
+    if answer is None or not answer.text.strip():
+        return grade(question, "", review_reason="No se identificó una respuesta para esta pregunta. Comprueba el archivo original.")
     if answer.ambiguous:
         return grade(question, answer.text, review_reason="Hay símbolos dudosos o líneas que no se pudieron asignar con seguridad a esta pregunta. Comprueba el archivo original.")
     if answer.confidence < settings.ocr_confidence_threshold:
-        return grade(question, answer.text, review_reason="La lectura del archivo fue poco clara. Confirma los números y símbolos reconocidos.")
+        return grade(question, answer.text, review_reason="La lectura del archivo fue poco clara. Confirma la transcripción con el archivo original.")
     return grade(question, answer.text)
 
 
@@ -106,13 +106,18 @@ def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regra
                 confidence = answer.confidence if answer and item.source == "file" else None
                 previous_analysis = previous.get(question.id)
                 corrected_text = previous_analysis.corrected_text if previous_analysis else None
-                if corrected_text is not None:
+                theoretical = question.question_type == "theoretical"
+                if (theoretical and previous_analysis is not None and previous_analysis.reviewed_at is not None
+                        and previous_analysis.score is not None and previous_analysis.rubric_version == question.rubric_version
+                        and previous_analysis.teacher_note and previous_analysis.evidence == previous_analysis.teacher_note):
+                    result = Grade(previous_analysis.score, False, previous_analysis.evidence, None, [])
+                elif corrected_text is not None:
                     result = grade(question, corrected_text)
                 elif item.source == "file":
                     result = grade_file_answer(settings, question, answer)
                 else:
                     result = grade(question, text)
-                visible_text = display_transcription(text) if item.source == "file" else text
+                visible_text = display_transcription(text) if item.source == "file" and not theoretical else text
                 ready.append((question, visible_text, confidence, result, previous_analysis, corrected_text))
             proposals = extra_candidates(settings, session, [(q, corrected if corrected is not None else text, result)
                                                                for q, text, _, result, _, corrected in ready])
@@ -120,10 +125,11 @@ def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regra
             if item.attempt_id != attempt_id or item.processing_status != "processing":
                 return item.processing_status
             for question, text, confidence, result, analysis, corrected_text in ready:
+                version = THEORETICAL_ENGINE_VERSION if question.question_type == "theoretical" else ENGINE_VERSION
                 if analysis is None:
                     analysis = Analysis(submission_id=item.id, question_id=question.id, recognized_text=text,
                                         confidence=confidence, skill=question.skill, max_score=question.max_score,
-                                        rubric_version=question.rubric_version, engine_version=ENGINE_VERSION)
+                                        rubric_version=question.rubric_version, engine_version=version)
                 else:
                     analysis.recognized_text = text
                     analysis.corrected_text = corrected_text
@@ -131,7 +137,7 @@ def process_submission(settings, submission_id: UUID, attempt_id: UUID, *, regra
                     analysis.skill = question.skill
                     analysis.max_score = question.max_score
                     analysis.rubric_version = question.rubric_version
-                    analysis.engine_version = ENGINE_VERSION
+                    analysis.engine_version = version
                 apply_grade(analysis, result)
                 session.add(analysis)
                 session.flush()
