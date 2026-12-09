@@ -103,6 +103,7 @@ class Assessment(Base):
     configuration_version: Mapped[int] = mapped_column(default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     baseline_assessment_id: Mapped[UUID | None] = mapped_column(ForeignKey("assessments.id"))
+    source_pdf_ref: Mapped[str | None] = mapped_column(String(500), default=None)
 
 
 class Question(Base):
@@ -122,6 +123,8 @@ class Question(Base):
     skill: Mapped[str] = mapped_column(ForeignKey("knowledge_concepts.id"))
     rubric: Mapped[dict] = mapped_column(JSON)
     rubric_version: Mapped[int] = mapped_column(default=1)
+    reference_image_ref: Mapped[str | None] = mapped_column(String(500), default=None)
+    reference_image_mime: Mapped[str | None] = mapped_column(String(30), default=None)
 
 
 class Submission(Base):

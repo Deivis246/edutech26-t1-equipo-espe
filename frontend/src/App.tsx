@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useParams } from 'react-router'
@@ -23,7 +23,7 @@ const navigation = [
 const tabs = [
   ['configuracion', 'files', 'Configuración'],
   ['entregas', 'tray', 'Entregas'],
-  ['hallazgos', 'magnifying-glass', 'Hallazgos'],
+  ['hallazgos', 'magnifying-glass', 'Auditoría'],
   ['comparativa', 'chart-line-up', 'Comparativa'],
 ]
 
@@ -34,11 +34,17 @@ function Shell() {
   const queryClient = useQueryClient()
   const { token, setToken } = useConnection()
   const [accessOpen, setAccessOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('fallaraiz_sidebar_open') !== '0')
+  const toggleSidebar = () => setSidebarOpen(prev => {
+    const next = !prev
+    localStorage.setItem('fallaraiz_sidebar_open', next ? '1' : '0')
+    return next
+  })
   const inaccessible = profile.error instanceof ApiError && profile.error.status === 401
   const active = navigation.find(item => item.to !== '/' && pathname.startsWith(item.to)) ?? navigation[0]
   const pageLabel = /^\/perfil\/?$/.test(pathname) ? 'Perfil docente' : active.label
   const unavailable = health.isError && !inaccessible
-  return <div className="app-shell">
+  return <div className={`app-shell${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
     <aside className="sidebar">
       <Link to="/" className="brand-link" aria-label="FALLARAÍZ, inicio"><Brand /></Link>
       <nav className="main-nav" aria-label="Navegación principal">
@@ -55,7 +61,15 @@ function Shell() {
     </aside>
     <div className="workspace">
       <header className="topbar">
-        <div className="breadcrumbs"><span>Espacio docente</span><Icon name="caret-right" /><strong>{pageLabel}</strong></div>
+        <div className="topbar-left">
+          <button type="button" className="icon-button sidebar-toggle" onClick={toggleSidebar}
+            title={sidebarOpen ? 'Ocultar panel izquierdo' : 'Mostrar panel izquierdo'}
+            aria-label={sidebarOpen ? 'Ocultar panel izquierdo' : 'Mostrar panel izquierdo'}
+            aria-expanded={sidebarOpen}>
+            <Icon name={sidebarOpen ? 'sidebar-simple' : 'list'} />
+          </button>
+          <div className="breadcrumbs"><span>Espacio docente</span><Icon name="caret-right" /><strong>{pageLabel}</strong></div>
+        </div>
         {!inaccessible && <NavLink to="/perfil" className="teacher-menu">
           <Icon name="user-circle" /><span>{profile.data?.display_name ?? 'Perfil docente'}</span>
         </NavLink>}
@@ -103,26 +117,32 @@ function AccessDialog({ initial, close, onSave }: { initial: string; close: () =
   </dialog>
 }
 
+const ExamHeaderSlotContext = createContext<HTMLDivElement | null>(null)
+export const useExamHeaderSlot = () => useContext(ExamHeaderSlotContext)
+
 function ExamLayout() {
   const { id = '' } = useParams()
   const { pathname } = useLocation()
   const query = useExam(id)
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null)
   if (query.isPending) return <Loading label="Cargando evaluación…" />
   if (!query.data) return <ErrorBox error={query.error} />
   const exam = query.data
-  const isViewportTab = /\/evaluaciones\/[^/]+\/(entregas|comparativa)\/?$/.test(pathname)
+  const isViewportTab = /\/evaluaciones\/[^/]+\/(configuracion|entregas|hallazgos|comparativa)\/?$/.test(pathname)
   return <div className={`stack page-stack exam-layout${isViewportTab ? ' exam-layout-viewport' : ''}`}>
     <div className="detail-heading">
       <Link className="back-link" to="/evaluaciones"><Icon name="caret-left" /> Evaluaciones</Link>
       <PageTitle title={exam.title} detail={[exam.subject, exam.topic, exam.level].filter(Boolean).join(' · ')}
-        action={<Badge status={exam.status} />} />
+        action={<div className="actions exam-header-actions"><div ref={setHeaderSlot} className="actions" /><Badge status={exam.status} /></div>} />
     </div>
     <nav className="tabs" aria-label="Flujo de la evaluación">
       {tabs.map(([slug, icon, title]) => <NavLink key={slug} to={examPath(id, slug)} className="tab">
         <Icon name={icon} />{title}
       </NavLink>)}
     </nav>
-    <Outlet key={exam.id} context={exam} />
+    <ExamHeaderSlotContext.Provider value={headerSlot}>
+      <Outlet key={exam.id} context={exam} />
+    </ExamHeaderSlotContext.Provider>
   </div>
 }
 

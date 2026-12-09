@@ -4,9 +4,10 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
 from pydantic import Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,15 +15,15 @@ from . import local_ocr, provider
 from .config import Settings, get_settings
 from .database import get_db
 from .models import (
-    DEMO_TEACHER_ID, Analysis, Assessment, Concept, ConceptRelation, Course, Finding, GroupMember, Intervention,
-    Question, Student, StudentActivityGrade, Submission,
+    DEMO_TEACHER_ID, Analysis, Assessment, Concept, ConceptRelation, Course, Finding, Group, GroupMember, Intervention,
+    Question, Recommendation, Student, StudentActivityGrade, Submission,
 )
 from .schemas import (
     AssessmentInput, AssessmentSummary, AssessmentView, BaselineInput, ClassificationDraft, ClassificationInput,
     ClassificationSuggestion, ConceptFields, ConceptView, CourseInput, CourseView, QuestionInput, QuestionView,
     RelationInput, StudentInput, StudentStatusInput, StudentView, TheoreticalPhotoDraft,
 )
-from .storage import validate_upload
+from .storage import delete_upload, is_remote_ref, read_upload_bytes, store_upload, validate_upload
 
 
 router = APIRouter(tags=["evaluaciones"])
@@ -42,9 +43,18 @@ def questions_for(db, assessment_id):
     return db.scalars(select(Question).where(Question.assessment_id == assessment_id).order_by(Question.position)).all()
 
 
+def question_view(question: Question) -> QuestionView:
+    return QuestionView.model_validate(question).model_copy(
+        update={"reference_image_url": f"/api/questions/{question.id}/reference-photo" if question.reference_image_ref else None}
+    )
+
+
 def assessment_view(db, item):
-    return AssessmentView(**AssessmentSummary.model_validate(item).model_dump(),
-                          questions=[QuestionView.model_validate(q) for q in questions_for(db, item.id)])
+    summary = AssessmentSummary.model_validate(item).model_copy(
+        update={"source_pdf_url": f"/api/assessments/{item.id}/reference-pdf" if item.source_pdf_ref else None}
+    )
+    return AssessmentView(**summary.model_dump(),
+                          questions=[question_view(q) for q in questions_for(db, item.id)])
 
 
 @router.get("/classes", response_model=list[CourseView])
@@ -298,14 +308,205 @@ def require_draft(assessment: Assessment):
 
 
 @router.delete("/assessments/{id}", status_code=204)
-def delete_assessment(id: UUID, db: DB):
+def delete_assessment(id: UUID, db: DB, settings: Config):
     item = get_or_404(db, Assessment, id, lock=True)
-    require_draft(item)
-    for question in questions_for(db, id):
-        db.delete(question)
-    db.flush()
+    if db.scalar(select(Submission.id).where(
+        Submission.assessment_id == id, Submission.processing_status == "processing"
+    ).limit(1)):
+        raise HTTPException(409, "Espera a que termine la calificación antes de eliminar esta evaluación.")
+
+    db.execute(update(Assessment).where(Assessment.baseline_assessment_id == id).values(baseline_assessment_id=None))
+    group_ids = list(db.scalars(select(Group.id).where(Group.assessment_id == id)))
+    if group_ids:
+        rec_ids = list(db.scalars(select(Recommendation.id).where(Recommendation.group_id.in_(group_ids))))
+        if rec_ids:
+            db.execute(delete(Intervention).where(Intervention.recommendation_id.in_(rec_ids)))
+        db.execute(delete(Recommendation).where(Recommendation.group_id.in_(group_ids)))
+        db.execute(delete(GroupMember).where(GroupMember.group_id.in_(group_ids)))
+        db.execute(delete(Group).where(Group.id.in_(group_ids)))
+
+    sub_rows = db.execute(select(Submission.id, Submission.file_ref).where(Submission.assessment_id == id)).all()
+    sub_ids = [row[0] for row in sub_rows]
+    file_refs = [row[1] for row in sub_rows if row[1]]
+    if sub_ids:
+        analysis_ids = list(db.scalars(select(Analysis.id).where(Analysis.submission_id.in_(sub_ids))))
+        if analysis_ids:
+            db.execute(delete(Finding).where(Finding.analysis_id.in_(analysis_ids)))
+            db.execute(delete(Analysis).where(Analysis.id.in_(analysis_ids)))
+        db.execute(delete(Submission).where(Submission.id.in_(sub_ids)))
+
+    q_refs = list(db.scalars(select(Question.reference_image_ref).where(
+        Question.assessment_id == id, Question.reference_image_ref.is_not(None)
+    )))
+    pdf_ref = item.source_pdf_ref
+    db.execute(delete(Question).where(Question.assessment_id == id))
     db.delete(item)
     db.commit()
+    for ref in [*file_refs, *q_refs, pdf_ref]:
+        delete_upload(settings, ref)
+
+
+def _store_bytes(settings, payload: bytes, filename: str, content_type: str) -> str:
+    import io
+    from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
+    upload = StarletteUploadFile(
+        file=io.BytesIO(payload),
+        filename=filename,
+        headers=Headers({"content-type": content_type}),
+    )
+    stored_ref, _ = store_upload(settings, uuid4(), upload)
+    return stored_ref
+
+
+@router.post("/assessments/{id}/reference-pdf", response_model=AssessmentView)
+def upload_reference_pdf(
+    id: UUID,
+    db: DB,
+    settings: Config,
+    file: UploadFile,
+    expected_count: int | None = Form(None),
+    replace_existing: bool = Form(False),
+):
+    exam = get_or_404(db, Assessment, id, lock=True)
+    if expected_count is not None and not (1 <= expected_count <= 30):
+        raise HTTPException(422, "La cantidad de preguntas debe estar entre 1 y 30.")
+    name = (file.filename or "").lower()
+    ctype = (file.content_type or "").lower()
+    is_pdf = ctype == "application/pdf" or name.endswith(".pdf")
+    is_image = ctype in {"image/png", "image/jpeg"} or name.endswith((".png", ".jpg", ".jpeg"))
+    is_zip = ctype in {"application/zip", "application/x-zip-compressed", "multipart/x-zip"} or name.endswith(".zip")
+    if not (is_pdf or is_image or is_zip):
+        raise HTTPException(415, "Selecciona un PDF, una imagen (JPG/PNG) o un ZIP con imágenes.")
+
+    old_pdf_ref = exam.source_pdf_ref
+    old_crop_refs: list[str] = []
+    stored_pdf_ref: str | None = None
+    crop_refs: list[str] = []
+    try:
+        file.file.seek(0)
+        if is_pdf:
+            stored_pdf_ref, _ = store_upload(settings, uuid4(), file)
+            file.file.seek(0)
+            extracted = local_ocr.extract_reference_pdf(file.file, expected_count=expected_count)
+        elif is_image:
+            img_mime = "image/png" if (ctype == "image/png" or name.endswith(".png")) else "image/jpeg"
+            validate_upload(file, settings.max_upload_mb)
+            extracted, pdf_bytes = local_ocr.extract_reference_image(file.file, img_mime, expected_count=expected_count)
+            stored_pdf_ref = _store_bytes(settings, pdf_bytes, "referencia.pdf", "application/pdf")
+        else:
+            file.file.seek(0, 2)
+            if file.file.tell() > settings.max_upload_mb * 1024 * 1024:
+                raise HTTPException(413, f"El archivo supera {settings.max_upload_mb} MB.")
+            file.file.seek(0)
+            extracted, pdf_bytes = local_ocr.extract_reference_zip(file.file, expected_count=expected_count)
+            stored_pdf_ref = _store_bytes(settings, pdf_bytes, "referencia.pdf", "application/pdf")
+
+        if not extracted:
+            raise HTTPException(422, "No se reconocieron preguntas en el archivo.")
+
+        if replace_existing:
+            existing_qs = questions_for(db, exam.id)
+            old_q_ids = [q.id for q in existing_qs]
+            old_crop_refs = [q.reference_image_ref for q in existing_qs if q.reference_image_ref]
+            if old_q_ids:
+                a_ids = list(db.scalars(select(Analysis.id).where(Analysis.question_id.in_(old_q_ids))))
+                if a_ids:
+                    db.execute(delete(Finding).where(Finding.analysis_id.in_(a_ids)))
+                    db.execute(delete(Analysis).where(Analysis.id.in_(a_ids)))
+                db.execute(delete(Question).where(Question.assessment_id == exam.id))
+                db.flush()
+            existing = []
+        else:
+            existing = questions_for(db, exam.id)
+
+        if len(existing) + len(extracted) > 30:
+            raise HTTPException(422, f"El archivo tiene {len(extracted)} preguntas y el máximo permitido es 30 en total.")
+
+        if exam.grade_scale is not None:
+            assigned = sum(q.max_score for q in existing)
+            available = round(exam.grade_scale - assigned, 4)
+            if available <= 0:
+                raise HTTPException(422, "No queda puntaje disponible en la nota máxima para agregar más preguntas.")
+            raw_total = sum(float(item["max_score"]) for item in extracted) or len(extracted)
+            if raw_total > available + 1e-8 or abs(raw_total - available) > 1e-8:
+                running = 0.0
+                for idx, item in enumerate(extracted):
+                    if idx == len(extracted) - 1:
+                        scaled = round(max(0.01, available - running), 4)
+                    else:
+                        scaled = round(max(0.01, available * float(item["max_score"]) / raw_total), 4)
+                        running += scaled
+                    item["max_score"] = scaled
+                    if item["rubric"].get("answer_points") is not None:
+                        ratio = float(item["rubric"]["answer_points"]) / max(0.01, float(item["max_score"]))
+                        item["rubric"]["answer_points"] = round(min(scaled, max(0.0, scaled * min(1.0, ratio))), 4)
+
+        payloads = []
+        for item in extracted:
+            payloads.append(QuestionInput(
+                statement=item["statement"],
+                question_type=item["question_type"],
+                expected_answer=item["expected_answer"],
+                max_score=float(item["max_score"]),
+                skill="general",
+                rubric=item["rubric"],
+            ))
+        created = save_new_questions(db, exam, payloads)
+        for question, item in zip(created, extracted):
+            ref = _store_bytes(settings, item["crop_png"], "crop.png", "image/png")
+            crop_refs.append(ref)
+            question.reference_image_ref = ref
+            question.reference_image_mime = "image/png"
+        exam.source_pdf_ref = stored_pdf_ref
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        delete_upload(settings, stored_pdf_ref)
+        for ref in crop_refs:
+            delete_upload(settings, ref)
+        raise
+    except (ValueError, OSError, RuntimeError) as exc:
+        db.rollback()
+        delete_upload(settings, stored_pdf_ref)
+        for ref in crop_refs:
+            delete_upload(settings, ref)
+        raise HTTPException(422, str(exc) or "No se pudo procesar el archivo de referencia.") from exc
+    except Exception:
+        db.rollback()
+        delete_upload(settings, stored_pdf_ref)
+        for ref in crop_refs:
+            delete_upload(settings, ref)
+        raise
+
+    for ref in [old_pdf_ref, *old_crop_refs]:
+        delete_upload(settings, ref)
+    return assessment_view(db, exam)
+
+
+@router.delete("/assessments/{id}/reference-pdf", response_model=AssessmentView)
+def delete_reference_pdf(id: UUID, db: DB, settings: Config):
+    exam = get_or_404(db, Assessment, id, lock=True)
+    old_pdf_ref = exam.source_pdf_ref
+    exam.source_pdf_ref = None
+    db.commit()
+    delete_upload(settings, old_pdf_ref)
+    return assessment_view(db, exam)
+
+
+@router.get("/assessments/{id}/reference-pdf")
+def read_reference_pdf(id: UUID, db: DB, settings: Config):
+    exam = get_or_404(db, Assessment, id)
+    if not exam.source_pdf_ref:
+        raise HTTPException(404, "Esta evaluación no tiene un PDF de referencia.")
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"}
+    if is_remote_ref(exam.source_pdf_ref):
+        content = read_upload_bytes(settings, exam.source_pdf_ref)
+        return Response(content=content, media_type="application/pdf", headers=headers)
+    path = settings.local_upload_dir / exam.source_pdf_ref
+    if not path.is_file():
+        raise HTTPException(404, "Esta evaluación no tiene un PDF de referencia.")
+    return FileResponse(path, media_type="application/pdf", filename=path.name,
+                        content_disposition_type="inline", headers=headers)
 
 
 @router.post("/assessments/{id}/procedure-photo")
@@ -355,12 +556,12 @@ def save_new_questions(db, exam, payloads):
 def add_question(id: UUID, payload: QuestionInput, db: DB):
     exam = get_or_404(db, Assessment, id, lock=True)
     question, = save_new_questions(db, exam, [payload])
-    return question
+    return question_view(question)
 
 
 @router.post("/assessments/{id}/questions/batch", response_model=list[QuestionView], status_code=201)
 def add_questions(id: UUID, payload: Annotated[list[QuestionInput], Field(min_length=1, max_length=30)], db: DB):
-    return save_new_questions(db, get_or_404(db, Assessment, id, lock=True), payload)
+    return [question_view(q) for q in save_new_questions(db, get_or_404(db, Assessment, id, lock=True), payload)]
 
 
 @router.put("/questions/{id}", response_model=QuestionView)
@@ -378,13 +579,93 @@ def edit_question(id: UUID, payload: QuestionInput, db: DB):
         question.rubric_version += 1
         exam.configuration_version += 1
     db.commit()
-    return question
+    return question_view(question)
+
+
+@router.post("/questions/{id}/reference-photo", response_model=QuestionView)
+def upload_question_reference_photo(id: UUID, db: DB, settings: Config, file: UploadFile):
+    question = get_or_404(db, Question, id, lock=True)
+    if file.content_type not in {"image/png", "image/jpeg"}:
+        raise HTTPException(415, "Elige una imagen JPG o PNG.")
+    old_ref = question.reference_image_ref
+    stored_ref, mime = store_upload(settings, uuid4(), file)
+    try:
+        question.reference_image_ref = stored_ref
+        question.reference_image_mime = mime
+        db.commit()
+    except Exception:
+        db.rollback()
+        delete_upload(settings, stored_ref)
+        raise
+    delete_upload(settings, old_ref)
+    return question_view(question)
+
+
+@router.get("/questions/{id}/reference-photo")
+def read_question_reference_photo(id: UUID, db: DB, settings: Config):
+    question = get_or_404(db, Question, id)
+    if not question.reference_image_ref:
+        raise HTTPException(404, "Esta pregunta no tiene foto de referencia.")
+    headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Security-Policy": "sandbox"}
+    if is_remote_ref(question.reference_image_ref):
+        content = read_upload_bytes(settings, question.reference_image_ref)
+        return Response(content=content, media_type=question.reference_image_mime or "image/jpeg", headers=headers)
+    path = settings.local_upload_dir / question.reference_image_ref
+    if not path.is_file():
+        raise HTTPException(404, "Esta pregunta no tiene foto de referencia.")
+    return FileResponse(path, media_type=question.reference_image_mime or "image/jpeg", filename=path.name,
+                        content_disposition_type="inline", headers=headers)
+
+
+@router.delete("/questions/{id}/reference-photo", response_model=QuestionView)
+def delete_question_reference_photo(id: UUID, db: DB, settings: Config):
+    question = get_or_404(db, Question, id, lock=True)
+    old_ref = question.reference_image_ref
+    question.reference_image_ref = None
+    question.reference_image_mime = None
+    db.commit()
+    delete_upload(settings, old_ref)
+    return question_view(question)
+
+
+@router.post("/questions/{id}/analyze-reference", response_model=QuestionView)
+def analyze_question_reference(id: UUID, db: DB, settings: Config):
+    question = get_or_404(db, Question, id)
+    if not question.reference_image_ref:
+        raise HTTPException(404, "Esta pregunta no tiene foto de referencia para analizar.")
+    exam = get_or_404(db, Assessment, question.assessment_id, lock=True)
+    db.refresh(question, with_for_update=True)
+    image_bytes = read_upload_bytes(settings, question.reference_image_ref)
+    mime = question.reference_image_mime or "image/png"
+    try:
+        draft = local_ocr.analyze_reference_image_bytes(image_bytes, mime, question.question_type)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(422, str(exc) or "No se pudo analizar la foto de referencia.") from exc
+
+    question.statement = draft["statement"]
+    question.expected_answer = draft["expected_answer"]
+    question.question_type = draft["question_type"]
+    new_rubric = dict(draft["rubric"])
+    new_score = float(draft["max_score"])
+    if exam.grade_scale is not None:
+        other_sum = sum(q.max_score for q in questions_for(db, exam.id) if q.id != question.id)
+        if other_sum + new_score > exam.grade_scale + 1e-8:
+            new_score = question.max_score
+    if new_rubric.get("answer_points") is not None and float(new_rubric["answer_points"]) > new_score:
+        new_rubric["answer_points"] = new_score
+    question.max_score = new_score
+    question.rubric = new_rubric
+    question.rubric_version += 1
+    exam.configuration_version += 1
+    db.commit()
+    return question_view(question)
 
 
 @router.delete("/questions/{id}", status_code=204)
-def delete_question(id: UUID, db: DB):
+def delete_question(id: UUID, db: DB, settings: Config):
     question = get_or_404(db, Question, id)
     exam = get_or_404(db, Assessment, question.assessment_id, lock=True)
+    old_ref = question.reference_image_ref
     analyses = db.scalars(select(Analysis).where(Analysis.question_id == id)).all()
     analysis_ids = [analysis.id for analysis in analyses]
     if analysis_ids:
@@ -393,6 +674,7 @@ def delete_question(id: UUID, db: DB):
     exam.configuration_version += 1
     db.delete(get_or_404(db, Question, id, lock=True))
     db.commit()
+    delete_upload(settings, old_ref)
 
 
 @router.post("/assessments/{id}/publish", response_model=AssessmentView)

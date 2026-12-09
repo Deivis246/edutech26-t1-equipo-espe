@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router'
-import eightAcademyLogo from './assets/eight-academy-logo.png'
 
 export function Icon({ name, className = '' }: { name: string; className?: string }) {
   return <i aria-hidden="true" className={`ph ph-${name} ${className}`} />
@@ -9,8 +8,8 @@ export function Icon({ name, className = '' }: { name: string; className?: strin
 
 export function Brand() {
   return <span className="brand">
-    <span className="brand-logo-wrap"><img src={eightAcademyLogo} alt="Eight Academy" /></span>
-    <span className="brand-text"><strong>FALLARAÍZ</strong><small>Eight Academy</small></span>
+    <span className="brand-mark"><Icon name="graph" /></span>
+    <span className="brand-text"><strong>FALLARAÍZ</strong><small>Diagnóstico académico</small></span>
   </span>
 }
 

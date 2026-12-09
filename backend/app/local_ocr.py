@@ -1301,3 +1301,345 @@ def extract(path, mime, questions, *, threshold=0.75, answer_ids=None):
     answers.extend(_confirmed_writing(writing, contrast, numbers, theoretical, threshold, complete=writing_complete))
     order = {id: num for num, id in numbers.items()}
     return OCRResult(answers=sorted(answers, key=lambda answer: order[answer.question_id]))
+
+
+def _crop_to_png_bytes(image) -> bytes:
+    import io
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _stack_crops(images):
+    from PIL import Image
+    if len(images) == 1:
+        return images[0]
+    width = max(img.width for img in images)
+    height = sum(img.height for img in images)
+    canvas = Image.new("RGB", (width, height), (255, 255, 255))
+    offset = 0
+    for img in images:
+        canvas.paste(img, (0, offset))
+        offset += img.height
+    return canvas
+
+
+def _parse_number_or(text: str, default: float) -> float:
+    match = re.search(r"\d+(?:[.,]\d+)?", text or "")
+    if not match:
+        return default
+    value = float(match.group(0).replace(",", "."))
+    return value if 0 < value <= 1000 else default
+
+
+def _is_photo_template_row(line_text: str) -> str | None:
+    """Detecta si una fila es una etiqueta de ficha de pregunta (Enunciado, Procedimiento, etc.)."""
+    folded = _folded_letters_with_positions(line_text)[0]
+    if not folded:
+        return None
+    for field, aliases in _PHOTO_FIELD_ALIASES.items():
+        if any(folded.startswith(alias) for alias in aliases):
+            return field
+    return None
+
+
+def _split_page_blocks(page_image, rows):
+    # Si la página sigue el formato de ficha con etiquetas (Enunciado:, Procedimiento de referencia:, Pesos:),
+    # los números ①/②/③ dentro de Procedimiento son pasos, NO preguntas distintas.
+    template_hits = [(idx, field, row) for idx, row in enumerate(rows)
+                     if (field := _is_photo_template_row(written_line(row))) is not None]
+    if len(template_hits) >= 2:
+        statement_starts = [(idx, pos + 1, row) for pos, (idx, field, row) in enumerate(template_hits)
+                            if field == "statement"]
+        if len(statement_starts) <= 1:
+            full_text = "\n".join(written_line(r) for r in rows if written_line(r)).strip()
+            top = max(0, int(rows[0].top - 16))
+            bottom = min(page_image.height, max(top + 24, int(rows[-1].bottom + 24)))
+            return [(1, full_text, page_image.crop((0, top, page_image.width, bottom)))]
+        starts = statement_starts
+    else:
+        starts = []
+        in_procedure = False
+        for idx, row in enumerate(rows):
+            line_math = rendered_line(row)
+            line_text = written_line(row)
+            field = _is_photo_template_row(line_text)
+            if field == "procedure":
+                in_procedure = True
+            elif field in {"statement", "expected_answer", "answer_points", "procedure_points"}:
+                in_procedure = False
+            if in_procedure:
+                continue
+            num, _ = _marker(line_math)
+            if num is None:
+                match = re.match(r"^\s*pregunta\s+([1-9]\d?)\b", line_text, re.I)
+                if match:
+                    num = int(match.group(1))
+            if num is not None:
+                starts.append((idx, num, row))
+
+    if not starts:
+        full_text = "\n".join(written_line(r) for r in rows if written_line(r)).strip()
+        if not full_text:
+            return []
+        top = max(0, int(rows[0].top - 16))
+        bottom = min(page_image.height, int(rows[-1].bottom + 24))
+        return [(None, full_text, page_image.crop((0, top, page_image.width, max(top + 20, bottom))))]
+
+    blocks = []
+    for pos, (row_idx, num, start_row) in enumerate(starts):
+        end_row_idx = starts[pos + 1][0] if pos + 1 < len(starts) else len(rows)
+        block_rows = rows[row_idx:end_row_idx]
+        top = max(0, int(start_row.top - 16))
+        if pos + 1 < len(starts):
+            next_row = starts[pos + 1][2]
+            bottom = min(page_image.height, max(top + 24, int(next_row.top - 6)))
+        else:
+            bottom = min(page_image.height, max(top + 24, int(block_rows[-1].bottom + 24)))
+        block_text = "\n".join(written_line(r) for r in block_rows if written_line(r)).strip()
+        crop = page_image.crop((0, top, page_image.width, bottom))
+        blocks.append((num, block_text, crop))
+    return blocks
+
+
+def _draft_from_block_text(text: str, crop_image, preferred_type: str = "auto") -> list[dict]:
+    import io
+    png_bytes = _crop_to_png_bytes(crop_image)
+    if preferred_type in {"auto", "theoretical"}:
+        theoretical = extract_theoretical_photo(io.BytesIO(png_bytes), "image/png")
+        if theoretical:
+            results = []
+            for item in theoretical:
+                score = item.max_score if item.max_score is not None else 1.0
+                results.append({
+                    "statement": (item.statement or "Pregunta de referencia")[:2000],
+                    "question_type": "theoretical",
+                    "expected_answer": (item.expected_answer or "Por completar")[:2000],
+                    "max_score": score,
+                    "rubric": {"steps": [], "partial_credit": False, "criteria": []},
+                    "crop_png": png_bytes,
+                })
+            return results
+
+    parsed = parse_question_photo_text(text)
+    if parsed.statement or parsed.expected_answer or parsed.procedure or parsed.problem:
+        steps = [(_marker(s.strip())[1] or s.strip()).strip() for s in parsed.procedure.splitlines() if s.strip()]
+        steps = [s for s in steps if s]
+        ans_pts = _parse_number_or(parsed.answer_points, 1.0 if not steps else 0.5)
+        proc_pts = _parse_number_or(parsed.procedure_points, 0.5 if steps else 0.0)
+        if steps and proc_pts <= 0:
+            proc_pts = 0.5
+        if not steps:
+            proc_pts = 0.0
+        total = max(0.01, round(ans_pts + proc_pts, 4))
+        return [{
+            "statement": (parsed.statement or "Ejercicio de referencia")[:2000],
+            "question_type": parsed.question_type or "open_response",
+            "expected_answer": (parsed.expected_answer or (steps[-1] if steps else "Por completar"))[:2000],
+            "max_score": total,
+            "rubric": {
+                "problem": parsed.problem[:2000],
+                "answer_points": round(ans_pts, 4),
+                "steps": steps,
+                "partial_credit": proc_pts > 0,
+                "criteria": [],
+            },
+            "crop_png": png_bytes,
+        }]
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    first = re.sub(r"^\s*(?:pregunta|ejercicio)?\s*[1-9]\d?\s*[.:)：、-]?\s*", "", lines[0], flags=re.I) if lines else "Pregunta de referencia"
+    rest = [format_formula(ln) for ln in lines[1:]]
+    expected = rest[-1] if rest else (first or "Por completar")
+    if "=" in expected:
+        expected = expected.split("=")[-1].strip() or expected
+    steps = rest[:-1] if len(rest) > 1 else rest
+    ans_pts = 0.5 if steps else 1.0
+    proc_pts = 0.5 if steps else 0.0
+    return [{
+        "statement": (first or "Pregunta de referencia")[:2000],
+        "question_type": "theoretical" if preferred_type == "theoretical" else "open_response",
+        "expected_answer": expected[:2000],
+        "max_score": round(ans_pts + proc_pts, 4),
+        "rubric": {
+            "problem": "",
+            "answer_points": None if preferred_type == "theoretical" else ans_pts,
+            "steps": [] if preferred_type == "theoretical" else steps,
+            "partial_credit": False if preferred_type == "theoretical" else bool(steps),
+            "criteria": [],
+        },
+        "crop_png": png_bytes,
+    }]
+
+
+def _split_by_expected_count(page_rows_pairs, expected_count: int) -> list[tuple[str, object]]:
+    """Divide las páginas en exactamente `expected_count` bloques usando saltos verticales o franjas uniformes."""
+    all_rows = []
+    for p_idx, (page_image, rows) in enumerate(page_rows_pairs):
+        for row in rows:
+            all_rows.append((p_idx, page_image, row))
+
+    if len(all_rows) >= expected_count >= 2:
+        gaps = []
+        for idx in range(len(all_rows) - 1):
+            p_cur, _, r_cur = all_rows[idx]
+            p_nxt, _, r_nxt = all_rows[idx + 1]
+            gap = 10_000.0 + float(r_nxt.top) if p_nxt != p_cur else float(r_nxt.top - r_cur.bottom)
+            gaps.append((gap, idx + 1))
+        cut_indices = sorted(pos for _, pos in sorted(gaps, key=lambda item: (-item[0], item[1]))[:expected_count - 1])
+        bounds = [0, *cut_indices, len(all_rows)]
+        results = []
+        for b_idx in range(len(bounds) - 1):
+            slice_rows = all_rows[bounds[b_idx]:bounds[b_idx + 1]]
+            by_page: dict[int, list] = {}
+            page_map = {}
+            for p_idx, page_image, row in slice_rows:
+                by_page.setdefault(p_idx, []).append(row)
+                page_map[p_idx] = page_image
+            crops = []
+            texts = []
+            for p_idx in sorted(by_page):
+                p_img = page_map[p_idx]
+                p_rows = by_page[p_idx]
+                top = max(0, int(p_rows[0].top - 14))
+                bottom = min(p_img.height, max(top + 24, int(p_rows[-1].bottom + 18)))
+                crops.append(p_img.crop((0, top, p_img.width, bottom)))
+                texts.extend(written_line(r) for r in p_rows if written_line(r))
+            results.append(("\n".join(texts).strip(), _stack_crops(crops)))
+        return results
+
+    # Respaldo geométrico: repartir equitativamente las páginas en `expected_count` franjas.
+    total_height = sum(img.height for img, _ in page_rows_pairs)
+    if total_height <= 0:
+        return []
+    combined = _stack_crops([img for img, _ in page_rows_pairs])
+    step = combined.height / expected_count
+    results = []
+    for i in range(expected_count):
+        top = max(0, int(i * step - (10 if i > 0 else 0)))
+        bottom = min(combined.height, max(top + 24, int((i + 1) * step + (10 if i + 1 < expected_count else 0))))
+        crop = combined.crop((0, top, combined.width, bottom))
+        rows = list(read_lines(crop, analyze_layout=True)) or list(read_writing_lines(crop))
+        text = "\n".join(written_line(r) for r in rows if written_line(r)).strip()
+        results.append((text, crop))
+    return results
+
+
+def _extract_reference_pages(page_images, expected_count: int | None = None) -> list[dict]:
+    from PIL import ImageOps
+
+    raw_pages = list(page_images)
+    if not raw_pages:
+        raise ValueError("El archivo no contiene páginas o imágenes válidas.")
+
+    page_rows_pairs = []
+    merged_blocks: list[tuple[int | None, list[str], list]] = []
+    for page_image in raw_pages:
+        rows = list(read_lines(page_image, analyze_layout=True))
+        if not rows:
+            rows = list(read_writing_lines(page_image))
+        if not rows:
+            contrast = ImageOps.autocontrast(page_image.convert("L"), cutoff=1)
+            rows = list(read_lines(contrast, analyze_layout=True)) or list(read_writing_lines(contrast))
+        page_rows_pairs.append((page_image, rows or []))
+        if not rows:
+            continue
+        for num, text, crop in _split_page_blocks(page_image, rows):
+            if num is None and merged_blocks:
+                prev_num, prev_texts, prev_crops = merged_blocks[-1]
+                prev_texts.append(text)
+                prev_crops.append(crop)
+            else:
+                merged_blocks.append((num, [text], [crop]))
+
+    if expected_count is not None and expected_count >= 1 and len(merged_blocks) != expected_count:
+        forced = _split_by_expected_count(page_rows_pairs, expected_count)
+        extracted = []
+        for idx, (text, crop) in enumerate(forced):
+            if text:
+                extracted.extend(_draft_from_block_text(text, crop, preferred_type="auto")[:1])
+            else:
+                extracted.append({
+                    "statement": f"Pregunta {idx + 1} (completar enunciado)",
+                    "question_type": "open_response",
+                    "expected_answer": "Por completar",
+                    "max_score": 1.0,
+                    "rubric": {"problem": "", "answer_points": 1.0, "steps": [], "partial_credit": False, "criteria": []},
+                    "crop_png": _crop_to_png_bytes(crop),
+                })
+        return extracted
+
+    if not merged_blocks:
+        return [{
+            "statement": f"Pregunta {idx + 1} (completar enunciado)",
+            "question_type": "open_response",
+            "expected_answer": "Por completar",
+            "max_score": 1.0,
+            "rubric": {"problem": "", "answer_points": 1.0, "steps": [], "partial_credit": False, "criteria": []},
+            "crop_png": _crop_to_png_bytes(img),
+        } for idx, img in enumerate(raw_pages)]
+
+    extracted = []
+    for _, texts, crops in merged_blocks:
+        combined_text = "\n".join(t for t in texts if t).strip()
+        combined_crop = _stack_crops(crops)
+        extracted.extend(_draft_from_block_text(combined_text, combined_crop, preferred_type="auto"))
+    return extracted
+
+
+def _images_to_pdf_bytes(page_images) -> bytes:
+    import io
+    buf = io.BytesIO()
+    first, rest = page_images[0], page_images[1:]
+    first.save(buf, format="PDF", save_all=True, append_images=rest)
+    return buf.getvalue()
+
+
+def extract_reference_pdf(pdf_file, expected_count: int | None = None) -> list[dict]:
+    return _extract_reference_pages(pages(pdf_file, "application/pdf"), expected_count=expected_count)
+
+
+def extract_reference_image(image_file, mime: str, expected_count: int | None = None) -> tuple[list[dict], bytes]:
+    imgs = [next(pages(image_file, mime))]
+    return _extract_reference_pages(imgs, expected_count=expected_count), _images_to_pdf_bytes(imgs)
+
+
+def extract_reference_zip(zip_file, expected_count: int | None = None) -> tuple[list[dict], bytes]:
+    import io
+    import zipfile
+
+    def natural_key(name: str):
+        return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", name)]
+
+    with zipfile.ZipFile(zip_file) as archive:
+        names = [
+            info.filename for info in archive.infolist()
+            if not info.is_dir()
+            and not info.filename.startswith("__MACOSX/")
+            and not Path(info.filename).name.startswith(".")
+            and Path(info.filename).suffix.lower() in {".png", ".jpg", ".jpeg"}
+        ]
+        names.sort(key=natural_key)
+        if not names:
+            raise ValueError("El archivo ZIP no contiene imágenes PNG o JPG.")
+        if len(names) > 30:
+            raise ValueError("El archivo ZIP supera el máximo de 30 imágenes.")
+        imgs = []
+        for name in names:
+            ext = Path(name).suffix.lower()
+            mime = "image/png" if ext == ".png" else "image/jpeg"
+            raw = archive.read(name)
+            imgs.append(next(pages(io.BytesIO(raw), mime)))
+    return _extract_reference_pages(imgs, expected_count=expected_count), _images_to_pdf_bytes(imgs)
+
+
+def analyze_reference_image_bytes(image_bytes: bytes, mime: str, current_type: str) -> dict:
+    import io
+    image = next(pages(io.BytesIO(image_bytes), mime))
+    rows = read_lines(image, analyze_layout=True)
+    text = "\n".join(written_line(r) for r in rows if written_line(r)).strip()
+    if not text:
+        raise ValueError("No se detectó texto legible en la imagen de referencia.")
+    preferred = "theoretical" if current_type == "theoretical" else "auto"
+    drafts = _draft_from_block_text(text, image, preferred_type=preferred)
+    return drafts[0]

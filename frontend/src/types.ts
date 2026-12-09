@@ -27,6 +27,7 @@ export type Assessment = AssessmentInput & {
   status: 'draft' | 'published'
   created_at: string
   baseline_assessment_id: string | null
+  source_pdf_url?: string | null
 }
 export type Criterion = { label: string; expected_step: string; points: number; match_rule: 'step' | 'equivalent' }
 export type MathQuestionType = 'open_response' | 'numeric' | 'expression' | 'equation' | 'modeling'
@@ -50,7 +51,9 @@ export type QuestionPhotoDraft = {
   source: 'local_ocr'
 }
 export type TheoreticalPhotoDraft = { statement: string; expected_answer: string; max_score: number | null }
-export type Question = QuestionInput & { id: string; assessment_id: string; position: number; rubric_version: number }
+export type Question = QuestionInput & {
+  id: string; assessment_id: string; position: number; rubric_version: number; reference_image_url?: string | null
+}
 export type Exam = Assessment & { questions: Question[] }
 
 export type Processing = 'pending' | 'processing' | 'completed' | 'needs_review' | 'failed'

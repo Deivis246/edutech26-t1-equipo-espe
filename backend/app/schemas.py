@@ -153,6 +153,7 @@ class QuestionView(QuestionInput):
     assessment_id: UUID
     position: int
     rubric_version: int
+    reference_image_url: str | None = None
 
 
 class AssessmentInput(Model):
@@ -177,6 +178,7 @@ class AssessmentSummary(Model):
     status: Literal["draft", "published"]
     created_at: datetime
     baseline_assessment_id: UUID | None
+    source_pdf_url: str | None = None
 
 
 class AssessmentView(AssessmentSummary):

@@ -185,6 +185,9 @@ def main():
             "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS grade_scale DOUBLE PRECISION"
         )
         session.connection().exec_driver_sql(
+            "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS source_pdf_ref VARCHAR(500)"
+        )
+        session.connection().exec_driver_sql(
             "ALTER TABLE assessments ADD COLUMN IF NOT EXISTS configuration_version INTEGER NOT NULL DEFAULT 1"
         )
         session.connection().exec_driver_sql(
@@ -202,6 +205,12 @@ def main():
             )
         session.connection().exec_driver_sql(
             "ALTER TABLE students ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE"
+        )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE questions ADD COLUMN IF NOT EXISTS reference_image_ref VARCHAR(500)"
+        )
+        session.connection().exec_driver_sql(
+            "ALTER TABLE questions ADD COLUMN IF NOT EXISTS reference_image_mime VARCHAR(30)"
         )
         demo_names = {f"est-{index:02d}": names for index, names in enumerate(DEMO_STUDENTS, 1)}
         for student in session.scalars(select(Student)).all():

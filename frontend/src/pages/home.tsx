@@ -17,11 +17,11 @@ function CourseSelect({ courses, value, onChange, all = false }: {
   </select>
 }
 
-function AssessmentRows({ items, courses }: { items: Assessment[]; courses: Course[] }) {
+function AssessmentRows({ items, courses, onDelete }: { items: Assessment[]; courses: Course[]; onDelete?: (exam: Assessment) => void }) {
   if (!items.length) return <Empty icon="clipboard-text" title="Aún no hay evaluaciones"
     detail="Crea una evaluación para configurar las preguntas y su rúbrica." />
   return <div className="table-scroll viewport-table-scroll"><table>
-    <thead><tr><th>Evaluación</th><th>Curso</th><th>Fecha</th><th>Estado</th><th><span className="sr-only">Abrir</span></th></tr></thead>
+    <thead><tr><th>Evaluación</th><th>Curso</th><th>Fecha</th><th>Estado</th><th><span className="sr-only">Acciones</span></th></tr></thead>
     <tbody>{items.map(exam => <tr key={exam.id}>
       <td><Link to={examPath(exam.id)} className="table-name">
         <span className="table-icon"><Icon name={exam.baseline_assessment_id ? 'chart-line-up' : 'clipboard-text'} /></span>
@@ -29,7 +29,13 @@ function AssessmentRows({ items, courses }: { items: Assessment[]; courses: Cour
       </Link></td>
       <td>{courses.find(course => course.id === exam.class_id)?.name ?? exam.class_id}</td>
       <td>{dateLabel(exam.created_at)}</td><td><Badge status={exam.status} /></td>
-      <td><Link to={examPath(exam.id)} className="icon-button" aria-label={`Abrir ${exam.title}`}><Icon name="caret-right" /></Link></td>
+      <td><div className="actions actions-nowrap">
+        {onDelete && <button type="button" className="button button-danger delete-submission" title={`Eliminar ${exam.title}`}
+          aria-label={`Eliminar ${exam.title}`} onClick={() => onDelete(exam)}>
+          <Icon name="trash" />
+        </button>}
+        <Link to={examPath(exam.id)} className="icon-button" aria-label={`Abrir ${exam.title}`}><Icon name="caret-right" /></Link>
+      </div></td>
     </tr>)}</tbody>
   </table></div>
 }
@@ -136,6 +142,8 @@ export function Assessments() {
   const [params, setParams] = useSearchParams()
   const [filter, setFilter] = useState('')
   const [statusTab, setStatusTab] = useState<'all' | 'published' | 'draft'>('all')
+  const [deleteTarget, setDeleteTarget] = useState<Assessment | null>(null)
+  const remove = useSave([keys.assessments, keys.comparison])
   const classId = params.get('curso') ?? ''
   const visible = (query.data ?? []).filter(exam =>
     (!classId || exam.class_id === classId) &&
@@ -145,7 +153,7 @@ export function Assessments() {
   return <div className="stack page-stack">
     <PageTitle title="Evaluaciones" detail="Configura evaluaciones iniciales y sus reevaluaciones."
       action={<ButtonLink to={classId ? `/evaluaciones/nueva?curso=${encodeURIComponent(classId)}` : '/evaluaciones/nueva'} icon="plus">Nueva evaluación</ButtonLink>} />
-    <ErrorBox error={query.error ?? courses.error} />
+    <ErrorBox error={query.error ?? courses.error ?? remove.error} />
     <section className="surface">
       <div className="compact-toolbar">
         <div className="compact-toolbar-inputs">
@@ -160,8 +168,15 @@ export function Assessments() {
       </div>
       {query.isPending ? <Loading /> : visible.length === 0 && query.data?.length ?
         <Empty icon="magnifying-glass" title="Sin coincidencias" detail="Cambia el filtro o el término de búsqueda." /> :
-        <AssessmentRows items={visible} courses={courses.data ?? []} />}
+        <AssessmentRows items={visible} courses={courses.data ?? []} onDelete={setDeleteTarget} />}
     </section>
+    {deleteTarget && <ConfirmDialog open danger title="Eliminar evaluación"
+      message={`Se eliminarán «${deleteTarget.title}», sus preguntas, entregas y resultados. Esta acción no se puede deshacer.`}
+      confirmLabel="Eliminar evaluación" close={() => setDeleteTarget(null)} confirm={() => {
+        const id = deleteTarget.id
+        setDeleteTarget(null)
+        remove.mutate({ path: `/assessments/${id}`, method: 'DELETE' })
+      }} />}
   </div>
 }
 

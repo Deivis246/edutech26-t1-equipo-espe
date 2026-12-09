@@ -251,6 +251,113 @@ function BulkSubmissionForm({ exam, students, existing, onUploaded }: {
   </div>
 }
 
+function ReferenceImageThumb({ url, alt }: { url: string; alt: string }) {
+  const { token } = useConnection()
+  const file = useQuery({ queryKey: ['ref-img', url], queryFn: ({ signal }) => originalFile(url, token, signal), gcTime: 0 })
+  const [objectUrl, setObjectUrl] = useState('')
+  useEffect(() => {
+    if (!file.data) return
+    const link = URL.createObjectURL(file.data)
+    setObjectUrl(link)
+    return () => URL.revokeObjectURL(link)
+  }, [file.data])
+  if (file.isPending) return <Loading label="Cargando imagen de referencia…" />
+  if (file.error) return <ErrorBox error={file.error} />
+  if (!objectUrl) return null
+  return <img className="original-image" src={objectUrl} alt={alt} />
+}
+
+function ReferenceViewerDialog({ open, close, exam, initialQuestionId }: {
+  open: boolean; close: () => void; exam: Exam; initialQuestionId?: string
+}) {
+  const { token } = useConnection()
+  const refQuestions = exam.questions.filter(q => Boolean(q.reference_image_url))
+  const [tab, setTab] = useState<'pdf' | string>(() => {
+    if (initialQuestionId && refQuestions.some(q => q.id === initialQuestionId)) return initialQuestionId
+    return refQuestions[0]?.id ?? (exam.source_pdf_url ? 'pdf' : '')
+  })
+
+  useEffect(() => {
+    if (!open) return
+    if (initialQuestionId && refQuestions.some(q => q.id === initialQuestionId)) {
+      setTab(initialQuestionId)
+    } else if (!tab || (tab !== 'pdf' && !refQuestions.some(q => q.id === tab))) {
+      setTab(refQuestions[0]?.id ?? (exam.source_pdf_url ? 'pdf' : ''))
+    }
+  }, [open, initialQuestionId])
+
+  const pdfQuery = useQuery({
+    queryKey: ['ref-pdf', exam.source_pdf_url],
+    queryFn: ({ signal }) => originalFile(exam.source_pdf_url!, token, signal),
+    enabled: open && tab === 'pdf' && Boolean(exam.source_pdf_url),
+    gcTime: 0,
+  })
+  const [pdfUrl, setPdfUrl] = useState('')
+  useEffect(() => {
+    if (!pdfQuery.data) { setPdfUrl(''); return }
+    const link = URL.createObjectURL(pdfQuery.data)
+    setPdfUrl(link)
+    return () => URL.revokeObjectURL(link)
+  }, [pdfQuery.data])
+
+  if (!open) return null
+  const activeQuestion = refQuestions.find(q => q.id === tab)
+
+  return <dialog className="ref-photo-dialog" ref={node => { if (node && !node.open) node.showModal() }}
+    onCancel={close} aria-labelledby="submissions-ref-title">
+    <div className="stack">
+      <header className="section-title">
+        <div>
+          <h2 id="submissions-ref-title">Referencia de la evaluación · {exam.title}</h2>
+          <p>Consulta la rúbrica, respuesta esperada y recorte original del docente</p>
+        </div>
+        <button type="button" className="icon-button" onClick={close} aria-label="Cerrar"><Icon name="x" /></button>
+      </header>
+
+      {(refQuestions.length > 0 || exam.source_pdf_url) ? (
+        <>
+          <div className="actions">
+            {refQuestions.map(q => (
+              <button key={q.id} type="button"
+                className={`button button-xs ${tab === q.id ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setTab(q.id)}>
+                Pregunta {q.position}
+              </button>
+            ))}
+            {exam.source_pdf_url && (
+              <button type="button"
+                className={`button button-xs ${tab === 'pdf' ? 'button-primary' : 'button-secondary'}`}
+                onClick={() => setTab('pdf')}>
+                <Icon name="file-pdf" />PDF completo
+              </button>
+            )}
+          </div>
+
+          {tab === 'pdf' && exam.source_pdf_url ? (
+            <>
+              {pdfQuery.isPending && <Loading label="Cargando archivo completo…" />}
+              <ErrorBox error={pdfQuery.error} />
+              {pdfUrl && <iframe title="PDF completo de referencia" src={pdfUrl} style={{ width: '100%', height: '68dvh', border: '1px solid var(--border)', borderRadius: 6 }} />}
+            </>
+          ) : activeQuestion?.reference_image_url ? (
+            <div className="stack">
+              <div className="surface padded stack">
+                <strong>Pregunta {activeQuestion.position}: {activeQuestion.statement}</strong>
+                <small className="muted">Respuesta esperada: {activeQuestion.expected_answer}</small>
+              </div>
+              <div className="ref-photo-dialog-body">
+                <ReferenceImageThumb url={activeQuestion.reference_image_url} alt={`Referencia pregunta ${activeQuestion.position}`} />
+              </div>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <Notice>Esta evaluación aún no tiene imágenes o archivo de referencia cargado en Configuración.</Notice>
+      )}
+    </div>
+  </dialog>
+}
+
 export function Submissions() {
   const exam = useCurrentExam()
   const students = useStudents(exam.class_id)
@@ -260,6 +367,7 @@ export function Submissions() {
   const [uploadSuccess, setUploadSuccess] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
   const [gradeSent, setGradeSent] = useState(false)
+  const [refOpen, setRefOpen] = useState(false)
   const gradeBatch = useSave<{ queued: number }>([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
   const deleteDelivery = useSave([keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
   const studentCount = students.data?.length ?? 0
@@ -299,17 +407,22 @@ export function Submissions() {
         detail={students.data
           ? `Archivos recibidos: ${uploadedCount} de ${studentCount} estudiantes · Quienes no tengan archivo quedan pendientes.`
           : 'Sube los archivos disponibles y manda a calificar cuando quieras.'}
-        action={exam.status === 'published' && <div className="actions actions-nowrap">
-          {hasStaleGrades && <button type="button" className="button button-secondary" disabled={gradeBatch.isPending}
-            onClick={sendToRegrade}><Icon name="arrow-clockwise" />
-            {gradeBatch.isPending ? 'Enviando…' : 'Recalificar pruebas'}</button>}
-          {hasUngradedFiles && <button type="button" className="button button-primary" disabled={gradeBatch.isPending}
-            onClick={sendToGrade}><Icon name="check-circle" />
-            {gradeBatch.isPending ? 'Enviando…' : 'Mandar a calificar'}</button>}
-          <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('single') }}>
-            <Icon name="user-plus" />Subir uno por uno</button>
-          <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('bulk') }}>
-            <Icon name="upload-simple" />Subir todos los archivos</button>
+        action={<div className="actions actions-nowrap">
+          <button type="button" className="button button-secondary" onClick={() => setRefOpen(true)}>
+            <Icon name="image" />Ver referencia
+          </button>
+          {exam.status === 'published' && <>
+            {hasStaleGrades && <button type="button" className="button button-secondary" disabled={gradeBatch.isPending}
+              onClick={sendToRegrade}><Icon name="arrow-clockwise" />
+              {gradeBatch.isPending ? 'Enviando…' : 'Recalificar pruebas'}</button>}
+            {hasUngradedFiles && <button type="button" className="button button-primary" disabled={gradeBatch.isPending}
+              onClick={sendToGrade}><Icon name="check-circle" />
+              {gradeBatch.isPending ? 'Enviando…' : 'Mandar a calificar'}</button>}
+            <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('single') }}>
+              <Icon name="user-plus" />Subir uno por uno</button>
+            <button type="button" className="button button-secondary" onClick={() => { setUploadSuccess(''); setUploadMode('bulk') }}>
+              <Icon name="upload-simple" />Subir todos los archivos</button>
+          </>}
         </div>} />
       {hasAlerts && <div className="exam-tab-notices">
         <ErrorBox error={submissions.error ?? students.error ?? gradeBatch.error ?? deleteDelivery.error} />
@@ -346,6 +459,7 @@ export function Submissions() {
           setDeleteTarget(null)
           deleteDelivery.mutate({ path: `/submissions/${id}`, method: 'DELETE' })
         }} />}
+    <ReferenceViewerDialog open={refOpen} close={() => setRefOpen(false)} exam={exam} />
   </div>
 }
 
@@ -403,7 +517,9 @@ function ProcedureResults({ result, question }: { result: QuestionAnalysis; ques
   })}</ol>
 }
 
-function ReviewAnswer({ result, question, submissionId, examId }: { result: QuestionAnalysis; question?: Question; submissionId: string; examId: string }) {
+function ReviewAnswer({ result, question, submissionId, examId, onViewReference }: {
+  result: QuestionAnalysis; question?: Question; submissionId: string; examId: string; onViewReference?: (questionId: string) => void
+}) {
   const save = useSave([keys.analysis(submissionId), keys.submissions(examId), keys.diagnosis(examId), keys.comparison])
   const [editing, setEditing] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -429,7 +545,14 @@ function ReviewAnswer({ result, question, submissionId, examId }: { result: Ques
         <div><h3>{question?.statement ?? 'Respuesta'}</h3>
           <p>{result.confidence !== null ? `Legibilidad estimada · ${number.format(result.confidence * 100)} % · Señal heurística` : 'Sin señal de OCR'}</p></div>
       </div>
-      {result.review_required ? <Badge status="needs_review" /> : <span className="points">{number.format(result.score ?? 0)} / {number.format(result.max_score)} pts</span>}
+      <div className="actions">
+        {question?.reference_image_url && onViewReference && (
+          <button type="button" className="button button-secondary button-xs" onClick={() => onViewReference(question.id)}>
+            <Icon name="image" />Ver referencia
+          </button>
+        )}
+        {result.review_required ? <Badge status="needs_review" /> : <span className="points">{number.format(result.score ?? 0)} / {number.format(result.max_score)} pts</span>}
+      </div>
     </div>
     <div className="form-grid">
       <div>
@@ -476,6 +599,8 @@ export function SubmissionReview() {
     enabled: Boolean(submissionId), poll: data => data && processing(data.submission.processing_status) ? 1500 : false,
   })
   const retry = useSave([keys.analysis(submissionId), keys.submissions(exam.id), keys.diagnosis(exam.id), keys.comparison])
+  const [refQuestionId, setRefQuestionId] = useState<string | undefined>(undefined)
+  const [refOpen, setRefOpen] = useState(false)
   if (query.isPending) return <Loading label="Cargando entrega…" />
   if (!query.data) return <ErrorBox error={query.error} />
   const data = query.data
@@ -488,7 +613,12 @@ export function SubmissionReview() {
     <Link className="back-link" to={examPath(exam.id, 'entregas')}><Icon name="caret-left" />Todas las entregas</Link>
     <section className="surface padded stack">
       <SectionTitle title={studentName(students.data ?? [], data.submission.student_id)} detail={dateLabel(data.submission.submitted_at)}
-        action={<Badge status={state} />} />
+        action={<div className="actions" style={{ alignItems: 'center' }}>
+          <span className="points">
+            {data.total_score === null ? `Pendiente / ${number.format(data.max_score)} pts` : `${number.format(data.total_score)} / ${number.format(data.max_score)} pts`}
+          </span>
+          <Badge status={state} />
+        </div>} />
       <ErrorBox error={query.error ?? retry.error ?? list.error} />
       {waiting && <Loading label="Procesando la entrega…" />}
       {state === 'pending' && <Notice>Archivo recibido. La calificación comenzará cuando el profesor pulse «Mandar a calificar».</Notice>}
@@ -496,6 +626,9 @@ export function SubmissionReview() {
       {state === 'failed' && <Notice tone="warning">{data.submission.failure ?? 'No se pudo procesar esta entrega.'}</Notice>}
       {!waiting && state !== 'failed' && <div className="actions">
         <span className="points">Puntaje total · {data.total_score === null ? 'Pendiente' : `${number.format(data.total_score)} / ${number.format(data.max_score)}`}</span>
+        <button type="button" className="button button-secondary" onClick={() => { setRefQuestionId(undefined); setRefOpen(true) }}>
+          <Icon name="image" />Ver referencia
+        </button>
         <ButtonLink to={examPath(exam.id, 'hallazgos')} variant="secondary" icon="magnifying-glass">Ver hallazgos</ButtonLink>
       </div>}
       {state === 'needs_review' && data.submission.file_url && data.results.some(r => r.review_required && !r.recognized_text && r.corrected_text === null) &&
@@ -507,6 +640,8 @@ export function SubmissionReview() {
     </section>
     {data.submission.file_url && <Original url={data.submission.file_url} />}
     {data.results.map(result => <ReviewAnswer key={result.id} result={result}
-      question={exam.questions.find(question => question.id === result.question_id)} submissionId={submissionId} examId={exam.id} />)}
+      question={exam.questions.find(question => question.id === result.question_id)} submissionId={submissionId} examId={exam.id}
+      onViewReference={qId => { setRefQuestionId(qId); setRefOpen(true) }} />)}
+    <ReferenceViewerDialog open={refOpen} close={() => setRefOpen(false)} exam={exam} initialQuestionId={refQuestionId} />
   </div>
 }
