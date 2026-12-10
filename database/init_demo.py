@@ -67,6 +67,11 @@ CONCEPTS = [
     ("multiplicacion", "Multiplicación de enteros", "Calcular el producto entre dos enteros.",
      "Comprueba con grupos iguales los productos 3 × 2, 3 × 4 y sus variantes con signo.",
      ["Calcula incorrectamente el producto de dos enteros."]),
+    ("propiedades_potencias", "Propiedades de potencias y jerarquía de operaciones",
+     "Aplicar leyes de exponentes (producto de igual base, potencia de potencia, cociente) y orden de operaciones.",
+     "Resuelve dos ejercicios combinados de potencias indicando qué propiedad aplicas en cada paso.",
+     ["Multiplica los exponentes al multiplicar potencias de igual base en vez de sumarlos.",
+      "Confunde a^n con a · n (por ejemplo 3² = 6)."]),
 ]
 
 RELATIONS = [

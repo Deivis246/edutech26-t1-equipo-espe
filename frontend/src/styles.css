@@ -660,12 +660,14 @@
     border: 1px dashed #CFDCE8; border-radius: 6px; background: #F8FBFE; color: var(--muted);
   }
   .ref-photo-empty i { font-size: 1.3rem; color: #8FA3B8; flex-shrink: 0; }
-  .ref-photo-dialog {
-    margin: auto; padding: 1rem; border: 1px solid var(--border); border-radius: var(--radius);
-    width: min(920px, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto;
-    box-shadow: 0 20px 60px rgba(15, 34, 62, .25);
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 70; background: rgba(15, 34, 62, .55);
+    display: grid; place-items: center; padding: 1rem; cursor: pointer;
   }
-  .ref-photo-dialog::backdrop { background: rgba(15, 34, 62, .55); }
+  .modal-card {
+    width: min(920px, calc(100vw - 2rem)); max-height: 90dvh; overflow: auto;
+    padding: 1rem; cursor: default; box-shadow: 0 20px 60px rgba(15, 34, 62, .25);
+  }
   .ref-photo-dialog-body { display: grid; place-items: center; background: #F5F9FD; border-radius: 6px; padding: .5rem; }
   .ref-photo-dialog-body img { max-width: 100%; max-height: 72dvh; object-fit: contain; border-radius: 4px; }
 
@@ -773,7 +775,7 @@
     }
     .mobile-bottom-nav {
       position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
       background: #ffffff; border-top: 1px solid var(--border);
       padding: .35rem .25rem calc(.35rem + env(safe-area-inset-bottom));
       box-shadow: 0 -4px 16px rgba(15, 34, 62, .08);

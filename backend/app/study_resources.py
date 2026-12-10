@@ -61,6 +61,14 @@ BY_SKILL = {
         khan("video", "Multiplicar números positivos y negativos", "/v/multiplying-positive-and-negative-numbers",
              "Compara el signo del producto cuando los factores tienen signos iguales o distintos."),
     ),
+    "propiedades_potencias": (
+        khan("video", "Propiedades de los exponentes",
+             "/math/algebra/x2f8bb11595b61c86%3Arational-exponents-radicals/x2f8bb11595b61c86%3Aexponent-properties-review/v/multiplying-and-dividing-powers-with-integer-exponents",
+             "Observa cuándo se suman los exponentes (misma base multiplicándose) y cuándo se multiplican (potencia de una potencia)."),
+        khan("lesson", "Orden de las operaciones con exponentes",
+             "/math/cc-sixth-grade-math/cc-6th-arithmetic-operations/cc-6th-order-of-operations/a/order-of-operations-review",
+             "Repasa el orden correcto: paréntesis, potencias, multiplicación/división y sumas."),
+    ),
 }
 
 

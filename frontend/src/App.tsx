@@ -4,18 +4,17 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useOutletContext, useParams } from 'react-router'
 import { ApiError, useConnection, useExam, useHealth, useTeacherProfile } from './api'
 import { Badge, Brand, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, PageTitle, examPath } from './components'
-import { Dashboard, Assessments, Courses } from './pages/home'
+import { Assessments, Courses } from './pages/home'
 import { Students } from './pages/students'
 import { Assistant, FloatingAssistant } from './pages/assistant'
 import { AssessmentConfiguration, CreateAssessment } from './pages/configuration'
 import { Submissions, SubmissionReview } from './pages/submissions'
-import { Findings } from './pages/diagnosis'
+import { Findings, ReinforcementProcess } from './pages/diagnosis'
 import { Progress } from './pages/progress'
 import { TeacherProfile } from './pages/teacher-profile'
 import type { Exam } from './types'
 
 const navigation = [
-  { to: '/', icon: 'squares-four', label: 'Resumen de aula', shortLabel: 'Resumen' },
   { to: '/evaluaciones', icon: 'clipboard-text', label: 'Evaluaciones', shortLabel: 'Pruebas' },
   { to: '/estudiantes', icon: 'user-circle', label: 'Estudiantes', shortLabel: 'Alumnos' },
   { to: '/cursos', icon: 'users-three', label: 'Cursos', shortLabel: 'Cursos' },
@@ -24,6 +23,7 @@ const tabs = [
   ['configuracion', 'files', 'Configuración'],
   ['entregas', 'tray', 'Entregas'],
   ['hallazgos', 'magnifying-glass', 'Auditoría'],
+  ['refuerzo', 'lightbulb', 'Proceso'],
   ['comparativa', 'chart-line-up', 'Comparativa'],
 ]
 
@@ -41,14 +41,14 @@ function Shell() {
     return next
   })
   const inaccessible = profile.error instanceof ApiError && profile.error.status === 401
-  const active = navigation.find(item => item.to !== '/' && pathname.startsWith(item.to)) ?? navigation[0]
+  const active = navigation.find(item => pathname.startsWith(item.to)) ?? navigation[0]
   const pageLabel = /^\/perfil\/?$/.test(pathname) ? 'Perfil docente' : active.label
   const unavailable = health.isError && !inaccessible
   return <div className={`app-shell${sidebarOpen ? '' : ' sidebar-collapsed'}`}>
     <aside className="sidebar">
-      <Link to="/" className="brand-link" aria-label="FALLARAÍZ, inicio"><Brand /></Link>
+      <Link to="/evaluaciones" className="brand-link" aria-label="FALLARAÍZ, inicio"><Brand /></Link>
       <nav className="main-nav" aria-label="Navegación principal">
-        {navigation.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/'} className="nav-link">
+        {navigation.map(item => <NavLink key={item.to} to={item.to} className="nav-link">
           <Icon name={item.icon} /><span>{item.label}</span>
         </NavLink>)}
       </nav>
@@ -90,7 +90,7 @@ function Shell() {
     {accessOpen && <AccessDialog initial={token} close={() => setAccessOpen(false)} onSave={setToken} />}
     {!inaccessible && !unavailable && <FloatingAssistant />}
     <nav className="mobile-bottom-nav" aria-label="Navegación móvil">
-      {navigation.map(item => <NavLink key={item.to} to={item.to} end={item.to === '/'} className="mobile-nav-item">
+      {navigation.map(item => <NavLink key={item.to} to={item.to} className="mobile-nav-item">
         <Icon name={item.icon} /><span>{item.shortLabel}</span>
       </NavLink>)}
     </nav>
@@ -153,7 +153,7 @@ export function useCurrentExam() {
 export function App() {
   return <Routes>
     <Route element={<Shell />}>
-      <Route index element={<Dashboard />} />
+      <Route index element={<Navigate replace to="/evaluaciones" />} />
       <Route path="cursos" element={<Courses />} />
       <Route path="perfil" element={<TeacherProfile />} />
       <Route path="estudiantes" element={<Students />} />
@@ -166,11 +166,11 @@ export function App() {
         <Route path="entregas" element={<Submissions />} />
         <Route path="entregas/:submissionId" element={<SubmissionReview />} />
         <Route path="hallazgos" element={<Findings />} />
-        <Route path="refuerzo" element={<Navigate replace to="../hallazgos" relative="path" />} />
+        <Route path="refuerzo" element={<ReinforcementProcess />} />
         <Route path="comparativa" element={<Progress />} />
       </Route>
       <Route path="*" element={<Empty title="Página no encontrada"
-        action={<ButtonLink to="/">Volver al resumen</ButtonLink>} />} />
+        action={<ButtonLink to="/evaluaciones">Ir a evaluaciones</ButtonLink>} />} />
     </Route>
   </Routes>
 }

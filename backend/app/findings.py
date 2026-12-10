@@ -16,6 +16,7 @@ from .schemas import FindingProposal
 logger = logging.getLogger(__name__)
 FRACTION_SUM = re.compile(r"^(\d+)/(\d+)\+(\d+)/(\d+)=(\d+)/(\d+)$")
 PERFECT_SQUARE_SKILL = "trinomio_cuadrado_perfecto"
+POWERS_SKILL = "propiedades_potencias"
 CONJUGATE_PRODUCT = re.compile(r"\(x[+-]\d+(?:\.\d+)?\)\*?\(x[+-]\d+(?:\.\d+)?\)")
 FINDING_ERROR_CATEGORIES = {"resultado_no_equivalente", "procedimiento_incompleto"}
 
@@ -80,6 +81,48 @@ def perfect_square_finding(question, text, error_category):
                            observed_issue=issue, confidence=confidence, finding_type="expected_skill_gap")
 
 
+def powers_finding(question, text, error_category):
+    if question.skill not in {"general", POWERS_SKILL}:
+        return None
+    context = " ".join([
+        question.statement or "",
+        str(question.rubric.get("problem", "")),
+        question.expected_answer or "",
+        *question.rubric.get("steps", []),
+        text or "",
+    ])
+    if not re.search(r"(\^|[²³⁴⁵⁶⁷⁸⁹]|potencia|exponente)", context, re.I):
+        return None
+
+    student_lines = lines(text)
+    if not student_lines:
+        return None
+    joined = "\n".join(student_lines)
+    evidence_step = student_lines[-1]
+
+    if re.search(r"\^\s*\(\s*\d+\s*[·*×]\s*\d+\s*\)|2\s*\^\s*12|2¹²", joined):
+        issue = ("Al multiplicar potencias de igual base (por ejemplo 2³ · 2⁴), se multiplicaron los exponentes "
+                 "en lugar de sumarlos (2³⁺⁴ = 2⁷). Conviene repasar las leyes de exponentes y comprobar cada paso.")
+        confidence = 0.9
+    elif re.search(r"\+\s*6\b", joined) and re.search(r"3\s*(?:\^\s*2|²)", context):
+        issue = ("Se calculó una potencia como multiplicación directa (por ejemplo 3² = 6 en lugar de 3 × 3 = 9), "
+                 "alterando el resultado final. Conviene reforzar el significado de base y exponente junto con la jerarquía de operaciones.")
+        confidence = 0.88
+    elif error_category == "procedimiento_incompleto":
+        issue = ("La respuesta final coincide o es parcial, pero faltan pasos intermedios de leyes de exponentes o "
+                 "jerarquía de operaciones para justificar cómo se simplificó la expresión.")
+        confidence = 0.8
+    else:
+        issue = ("El procedimiento o resultado no aplica correctamente las propiedades de las potencias o el orden "
+                 "de las operaciones (paréntesis, exponentes, divisiones y sumas).")
+        confidence = 0.85
+
+    return FindingProposal(
+        question_id=question.id, concept_id=POWERS_SKILL, step=evidence_step,
+        observed_issue=issue, confidence=confidence, finding_type="expected_skill_gap",
+    )
+
+
 def _local_rule_proposals(observations, targets, catalog):
     proposals = []
     for question, text, result in observations:
@@ -137,6 +180,8 @@ def extra_candidates(settings, session, observations, *, local_only=False):
     remaining = []
     for question, text, result in observations:
         finding = perfect_square_finding(question, text, result.error_category)
+        if finding is None:
+            finding = powers_finding(question, text, result.error_category)
         if finding is None and question.skill == "general" and result.error_category == "resultado_no_equivalente":
             finding = general_math_fallback(question, text)
         if finding is not None and finding.concept_id in catalog[question.skill]:

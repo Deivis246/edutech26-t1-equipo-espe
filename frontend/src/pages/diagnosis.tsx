@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { keys, useApi, useSave, useStudents } from '../api'
+import { keys, useApi, useSave, useStudents, useSubmissions } from '../api'
 import { useCurrentExam } from '../App'
 import { Badge, ButtonLink, Empty, ErrorBox, Field, Icon, Loading, Notice, SectionTitle, dateLabel, examPath, number, studentName } from '../components'
-import type { Approval, Diagnosis, EvidenceStatus, Finding, Group, Intervention, Recommendation, Student, StudyResource } from '../types'
+import type { Approval, Diagnosis, EvidenceStatus, Finding, Group, Intervention, Recommendation, Student, StudyResource, Submission } from '../types'
 
 function useDiagnosis(id: string) {
   return useApi<Diagnosis>(keys.diagnosis(id), `/assessments/${id}/diagnosis`)
@@ -32,20 +32,30 @@ function StudyResources({ resources }: { resources: StudyResource[] }) {
   </div>
 }
 
-function EvidenceCard({ finding, students, examId }: { finding: Finding; students: Student[]; examId: string }) {
+function EvidenceCard({ finding, students, submission, examId }: {
+  finding: Finding; students: Student[]; submission?: Submission; examId: string
+}) {
   const [note, setNote] = useState(finding.teacher_note ?? '')
   const [editing, setEditing] = useState(false)
   const save = useSave([keys.diagnosis(examId), keys.recommendations(examId), keys.comparison])
   const extra = finding.finding_type === 'additional_prerequisite_gap'
+  const scoreLabel = submission?.total_score != null && submission?.max_score != null
+    ? `${number.format(submission.total_score)} / ${number.format(submission.max_score)} pts`
+    : 'Calificación pendiente'
   function decide(status: Exclude<EvidenceStatus, 'proposed'>) {
     save.mutate({ path: `/findings/${finding.id}/decision`, method: 'PATCH', data: { status, note: note.trim() || null } },
       { onSuccess: () => setEditing(false) })
   }
   return <article className={`surface padded stack evidence-card ${extra ? 'evidence-additional' : ''}`}>
-    <div className="row-between"><div><small className="muted">{studentName(students, finding.student_id)}</small><h3>{finding.label}</h3></div><Badge status={finding.status} /></div>
-    <div><h4>Qué se observó</h4><p>{finding.evidence.observed_issue}</p></div>
+    <div className="row-between">
+      <div>
+        <small className="muted">{studentName(students, finding.student_id)} · <strong>{scoreLabel}</strong></small>
+        <h3>{finding.label}</h3>
+      </div>
+      <Badge status={finding.status} />
+    </div>
+    <div><h4>Resumen / contexto del porqué</h4><p>{finding.evidence.observed_issue}</p></div>
     <blockquote className="evidence-text">{finding.evidence.step}</blockquote>
-    <StudyResources resources={finding.resources} />
     <dl className="detail-grid">
       <div><dt>Actividad de verificación</dt><dd>{finding.verification_activity}</dd></div>
       {extra && finding.confidence !== null && <div><dt>Señal heurística de confianza</dt><dd>{number.format(finding.confidence * 100)} %</dd></div>}
@@ -74,9 +84,9 @@ function EvidenceCard({ finding, students, examId }: { finding: Finding; student
   </article>
 }
 
-function GroupCard({ group, students, supported, id, recommendation, interventions }: {
+function GroupCard({ group, students, supported, id, hasRecommendation, onGenerate, generating }: {
   group: Group; students: Student[]; supported: string[]; id: string
-  recommendation?: Recommendation; interventions: Intervention[]
+  hasRecommendation: boolean; onGenerate: () => void; generating: boolean
 }) {
   const [chosen, setChosen] = useState(group.student_ids)
   const save = useSave([keys.diagnosis(id), keys.recommendations(id), keys.comparison])
@@ -86,7 +96,7 @@ function GroupCard({ group, students, supported, id, recommendation, interventio
   }
   return <section className="surface padded stack">
     <div className="row-between"><div><h3>{group.label}</h3><p className="muted">{group.evidence_count} evidencias detectadas para {group.student_ids.length} estudiantes</p></div><Badge status={group.status} /></div>
-    <fieldset className="member-list"><legend>Estudiantes con evidencia de esta dificultad</legend>
+    <fieldset className="member-list"><legend>Estudiantes con la misma falencia</legend>
       {supported.map(student => <label className="check" key={student}><input type="checkbox" checked={chosen.includes(student)}
         onChange={event => setChosen(previous => event.target.checked ? [...previous, student] : previous.filter(value => value !== student))} />
         {studentName(students, student)}</label>)}
@@ -95,11 +105,15 @@ function GroupCard({ group, students, supported, id, recommendation, interventio
     <div className="actions">
       <button className="button button-primary" disabled={save.isPending || !chosen.length} onClick={() => decide('approved')}>
         <Icon name="check-circle" />{group.status === 'approved' ? 'Guardar miembros' : 'Aprobar grupo'}</button>
+      {group.status === 'approved' && (hasRecommendation ? (
+        <ButtonLink to={examPath(id, 'refuerzo')} variant="secondary" icon="lightbulb">Ver recomendación en Proceso</ButtonLink>
+      ) : (
+        <button type="button" className="button button-secondary" disabled={generating} onClick={onGenerate}>
+          <Icon name="lightbulb" />{generating ? 'Generando…' : 'Generar recomendación'}
+        </button>
+      ))}
       {group.status !== 'rejected' && <button className="button button-danger" disabled={save.isPending} onClick={() => decide('rejected')}>Descartar grupo</button>}
     </div>
-    {group.status === 'approved' && recommendation && <ActivityCard item={recommendation} id={id} group={group} students={students}
-      interventions={interventions.filter(item => item.recommendation_id === recommendation.id)} />}
-    {group.status === 'approved' && !recommendation && <Notice>Aprueba y genera el plan para mostrar aquí la recomendación personalizada de este grupo.</Notice>}
   </section>
 }
 
@@ -107,11 +121,11 @@ export function Findings() {
   const exam = useCurrentExam()
   const diagnosis = useDiagnosis(exam.id)
   const students = useStudents(exam.class_id)
+  const submissions = useSubmissions(exam.id)
   const [started, setStarted] = useState(false)
   const recommendations = useApi<Recommendation[]>(keys.recommendations(exam.id), `/assessments/${exam.id}/recommendations`, {
     poll: () => started ? 1500 : false,
   })
-  const interventions = useApi<Intervention[]>(keys.interventions(exam.id), `/assessments/${exam.id}/interventions`)
   const request = useSave([keys.recommendations(exam.id), keys.interventions(exam.id)])
   const refresh = useSave([keys.diagnosis(exam.id), keys.recommendations(exam.id),
     keys.courseGroups(exam.class_id), ['student-overview'], keys.comparison])
@@ -130,9 +144,16 @@ export function Findings() {
   const missing = groups.some(group => group.status === 'approved' && !items.some(item => item.group_id === group.id))
   const canRegenerate = items.some(item => item.can_regenerate && groups.some(group => group.id === item.group_id && group.status === 'approved'))
   const generating = started && (missing || canRegenerate)
+  const submissionByStudent = new Map((submissions.data ?? []).map(sub => [sub.student_id, sub]))
+
+  function generateAll() {
+    setStarted(true)
+    request.mutate({ path: `/assessments/${exam.id}/recommendations/generate` }, { onError: () => setStarted(false) })
+  }
+
   return <div className="stack">
     <section className="surface padded stack">
-      <SectionTitle title="Hallazgos de aprendizaje" detail="Consulta los resultados, el procedimiento reconocido y las actividades sugeridas para verificar cada hallazgo."
+      <SectionTitle title="1. Hallazgos de aprendizaje" detail="Nombre del estudiante, calificación, falencia detectada con IA y resumen del porqué."
         action={<button className="button button-secondary" disabled={refresh.isPending || diagnosis.isFetching}
           onClick={() => refresh.mutate({ path: `/assessments/${exam.id}/diagnosis/refresh` })}>
           <Icon name="arrow-clockwise" />{refresh.isPending ? 'Actualizando…' : 'Actualizar'}</button>} />
@@ -141,7 +162,7 @@ export function Findings() {
         {(students.data ?? []).map(student => <option key={student.id} value={student.id}>{student.display_name}</option>)}
       </select></Field>}
     </section>
-    <ErrorBox error={refresh.error ?? diagnosis.error ?? students.error} />
+    <ErrorBox error={refresh.error ?? diagnosis.error ?? students.error ?? request.error} />
     {diagnosis.isPending && <Loading />}
     {diagnosis.isSuccess && !visible.length && <section className="surface">
       <Empty icon="magnifying-glass" title="Sin hallazgos para mostrar"
@@ -150,33 +171,95 @@ export function Findings() {
         action={<ButtonLink to={examPath(exam.id, 'entregas')} variant="secondary">Ver entregas</ButtonLink>} />
     </section>}
     {expected.length > 0 && <section className="stack"><SectionTitle title="Resultados y procedimiento" />
-      <div className="cards-grid">{expected.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
+      <div className="cards-grid">{expected.map(finding => <EvidenceCard key={finding.id} finding={finding}
+        students={students.data ?? []} submission={submissionByStudent.get(finding.student_id)} examId={exam.id} />)}</div>
     </section>}
     {additional.length > 0 && <section className="stack"><SectionTitle title="Hipótesis sobre prerrequisitos" />
-      <div className="cards-grid">{additional.map(finding => <EvidenceCard key={finding.id} finding={finding} students={students.data ?? []} examId={exam.id} />)}</div>
+      <div className="cards-grid">{additional.map(finding => <EvidenceCard key={finding.id} finding={finding}
+        students={students.data ?? []} submission={submissionByStudent.get(finding.student_id)} examId={exam.id} />)}</div>
     </section>}
     <section className="stack">
-      <SectionTitle title="Grupos por dificultad" detail="Los estudiantes con la misma falencia se agrupan automáticamente. Cada grupo tiene su recomendación personalizada."
+      <SectionTitle title="2. Agrupación por falencia" detail="Estudiantes con la misma falencia y acceso directo para generar la recomendación en Proceso."
+        action={<div className="actions">
+          <button type="button" className="button button-primary" disabled={(!missing && !canRegenerate) || request.isPending || generating}
+            onClick={generateAll}><Icon name="lightbulb" />{generating ? 'Generando…' : 'Generar recomendaciones'}</button>
+          {items.length > 0 && <ButtonLink to={examPath(exam.id, 'refuerzo')} variant="secondary" icon="arrow-right">Ir a Proceso</ButtonLink>}
+        </div>} />
+      {generating && <Notice>Generando recomendaciones personalizadas por grupo…</Notice>}
+      {diagnosis.data?.groups.length ? <div className="cards-grid">
+        {diagnosis.data.groups.map(group => {
+          const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status !== 'rejected'
+            && (item.status === 'accepted' || (item.confidence ?? 0) >= 0.75)).map(item => item.student_id))]
+          return <GroupCard key={group.id + ':' + group.student_ids.join(',')} group={group} supported={supported}
+            students={students.data ?? []} id={exam.id} hasRecommendation={items.some(item => item.group_id === group.id)}
+            onGenerate={generateAll} generating={request.isPending || generating} />
+        })}
+      </div> : <section className="surface"><Empty icon="users-three" title="Aún no hay grupos para mostrar" /></section>}
+    </section>
+  </div>
+}
+
+export function ReinforcementProcess() {
+  const exam = useCurrentExam()
+  const diagnosis = useDiagnosis(exam.id)
+  const students = useStudents(exam.class_id)
+  const [started, setStarted] = useState(false)
+  const recommendations = useApi<Recommendation[]>(keys.recommendations(exam.id), `/assessments/${exam.id}/recommendations`, {
+    poll: () => started ? 1500 : false,
+  })
+  const interventions = useApi<Intervention[]>(keys.interventions(exam.id), `/assessments/${exam.id}/interventions`)
+  const request = useSave([keys.recommendations(exam.id), keys.interventions(exam.id)])
+  useEffect(() => {
+    if (!started) return
+    const timer = window.setTimeout(() => setStarted(false), 90000)
+    return () => window.clearTimeout(timer)
+  }, [started])
+
+  const groups = diagnosis.data?.groups ?? []
+  const items = recommendations.data ?? []
+  const missing = groups.some(group => group.status === 'approved' && !items.some(item => item.group_id === group.id))
+  const canRegenerate = items.some(item => item.can_regenerate && groups.some(group => group.id === item.group_id && group.status === 'approved'))
+  const generating = started && (missing || canRegenerate)
+
+  return <div className="stack">
+    <section className="surface padded stack">
+      <SectionTitle
+        title="Proceso y actividades recomendadas"
+        detail="Cada grupo de estudiantes con su falencia, actividad recomendada y lista de recursos y cursos de internet."
         action={<div className="actions">
           <button type="button" className="button button-secondary" disabled={recommendations.isFetching || interventions.isFetching}
-            onClick={() => { void recommendations.refetch(); void interventions.refetch() }}><Icon name="arrow-clockwise" />Actualizar</button>
+            onClick={() => { void recommendations.refetch(); void interventions.refetch() }}>
+            <Icon name="arrow-clockwise" />Actualizar
+          </button>
           <button type="button" className="button button-primary" disabled={(!missing && !canRegenerate) || request.isPending || generating}
             onClick={() => {
               setStarted(true)
               request.mutate({ path: `/assessments/${exam.id}/recommendations/generate` }, { onError: () => setStarted(false) })
-            }}><Icon name="lightbulb" />Generar recomendaciones</button>
-        </div>} />
-      {generating && <Notice>Preparando una recomendación específica para cada grupo…</Notice>}
-      <ErrorBox error={request.error ?? recommendations.error ?? interventions.error} />
-      {diagnosis.data?.groups.length ? <div className="stack">
-        {diagnosis.data.groups.map(group => {
-          const supported = [...new Set(all.filter(item => item.concept_id === group.skill_id && item.status !== 'rejected'
-            && (item.status === 'accepted' || (item.confidence ?? 0) >= 0.75)).map(item => item.student_id))]
-          return <GroupCard key={group.id + ':' + group.student_ids.join(',')} group={group} supported={supported} students={students.data ?? []} id={exam.id}
-            recommendation={items.find(item => item.group_id === group.id)} interventions={interventions.data ?? []} />
-        })}
-      </div> : <section className="surface"><Empty icon="users-three" title="Aún no hay grupos para mostrar" /></section>}
+            }}>
+            <Icon name="lightbulb" />{generating ? 'Generando…' : 'Generar recomendaciones'}
+          </button>
+        </div>}
+      />
     </section>
+    {generating && <Notice>Preparando una actividad recomendada y recursos para cada grupo…</Notice>}
+    <ErrorBox error={diagnosis.error ?? students.error ?? request.error ?? recommendations.error ?? interventions.error} />
+    {(diagnosis.isPending || recommendations.isPending) && <Loading label="Cargando recomendaciones por grupo…" />}
+    {items.length > 0 ? (
+      <div className="reinforcement-grid">
+        {items.map(item => {
+          const group = groups.find(g => g.id === item.group_id)
+          return <ActivityCard key={item.id} item={item} id={exam.id} group={group}
+            students={students.data ?? []}
+            interventions={(interventions.data ?? []).filter(entry => entry.recommendation_id === item.id)} />
+        })}
+      </div>
+    ) : !diagnosis.isPending && !recommendations.isPending && (
+      <section className="surface">
+        <Empty icon="lightbulb" title="Aún no hay recomendaciones generadas"
+          detail="Aprueba un grupo en Auditoría y pulsa «Generar recomendaciones» para ver aquí el plan y los cursos sugeridos."
+          action={<ButtonLink to={examPath(exam.id, 'hallazgos')} variant="secondary">Ir a Auditoría</ButtonLink>} />
+      </section>
+    )}
   </div>
 }
 
@@ -206,11 +289,19 @@ function ActivityCard({ item, id, group, students, interventions = [] }: {
   }
   return <article className="surface padded stack">
     <div className="row-between">
-      <div><small className="muted">Reforzar este tema</small><h3>{item.topic}</h3>
+      <div>
+        <small className="muted">{group?.label ?? 'Refuerzo por grupo'}</small>
+        <h3>{item.topic}</h3>
         <small className="muted">Recomendación de {providerLabels[item.source]}</small>
       </div>
       <Badge status={item.status} />
     </div>
+    {group && group.student_ids.length > 0 && (
+      <div>
+        <h4>Estudiantes en este grupo</h4>
+        <p>{group.student_ids.map(student => studentName(students, student)).join(' · ')}</p>
+      </div>
+    )}
     <div className="stack">
       <div><h4>Por qué reforzarlo</h4><p>{item.rationale}</p></div>
       {item.evidence.map(evidence => <div key={evidence.question_id + evidence.step + evidence.observed_issue}>

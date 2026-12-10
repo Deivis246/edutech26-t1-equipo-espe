@@ -417,9 +417,9 @@ function ReferencePhotoCorner({ examId, question, sourcePdfUrl, onOpenPdf }: {
     {analyzedNotice && <Notice tone="success">{analyzedNotice}</Notice>}
     <ErrorBox error={upload.error ?? analyze.error ?? remove.error} />
     {viewerOpen && imageUrl && question && (
-      <dialog className="ref-photo-dialog" ref={node => { if (node && !node.open) node.showModal() }}
-        onCancel={() => setViewerOpen(false)} aria-labelledby="ref-photo-dialog-title">
-        <div className="stack">
+      <div className="modal-backdrop" role="presentation" onClick={() => setViewerOpen(false)}>
+        <section className="surface modal-card stack" role="dialog" aria-modal="true" aria-labelledby="ref-photo-dialog-title"
+          onClick={event => event.stopPropagation()}>
           <header className="section-title">
             <div>
               <h2 id="ref-photo-dialog-title">Foto de referencia · Pregunta {question.position}</h2>
@@ -449,8 +449,8 @@ function ReferencePhotoCorner({ examId, question, sourcePdfUrl, onOpenPdf }: {
           <div className="ref-photo-dialog-body">
             <img src={imageUrl} alt={`Foto de referencia ampliada de la pregunta ${question.position}`} />
           </div>
-        </div>
-      </dialog>
+        </section>
+      </div>
     )}
   </section>
 }
@@ -503,6 +503,7 @@ function ReferenceArchiveDialog({ open, close, exam, onImported }: {
       onSuccess: updated => {
         setRevision(v => v + 1)
         onImported(updated)
+        close()
       },
     })
   }
@@ -513,11 +514,18 @@ function ReferenceArchiveDialog({ open, close, exam, onImported }: {
     })
   }
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, close])
+
   if (!open) return null
   const busy = upload.isPending || remove.isPending
-  return <dialog className="ref-photo-dialog" ref={node => { if (node && !node.open) node.showModal() }}
-    onCancel={close} aria-labelledby="pdf-preview-title">
-    <div className="stack">
+  return <div className="modal-backdrop" role="presentation" onClick={close}>
+    <section className="surface modal-card stack" role="dialog" aria-modal="true" aria-labelledby="pdf-preview-title"
+      onClick={event => event.stopPropagation()}>
       <header className="section-title">
         <div>
           <h2 id="pdf-preview-title">Archivo de referencia · {exam.title}</h2>
@@ -565,8 +573,8 @@ function ReferenceArchiveDialog({ open, close, exam, onImported }: {
           <small>Todavía no hay un archivo general guardado en esta evaluación.</small>
         </div>
       )}
-    </div>
-  </dialog>
+    </section>
+  </div>
 }
 
 function AssessmentDataDrawer({ open, close, exam, courses, courseName, baseline, maxScore }: {

@@ -300,12 +300,19 @@ function ReferenceViewerDialog({ open, close, exam, initialQuestionId }: {
     return () => URL.revokeObjectURL(link)
   }, [pdfQuery.data])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, close])
+
   if (!open) return null
   const activeQuestion = refQuestions.find(q => q.id === tab)
 
-  return <dialog className="ref-photo-dialog" ref={node => { if (node && !node.open) node.showModal() }}
-    onCancel={close} aria-labelledby="submissions-ref-title">
-    <div className="stack">
+  return <div className="modal-backdrop" role="presentation" onClick={close}>
+    <section className="surface modal-card stack" role="dialog" aria-modal="true" aria-labelledby="submissions-ref-title"
+      onClick={event => event.stopPropagation()}>
       <header className="section-title">
         <div>
           <h2 id="submissions-ref-title">Referencia de la evaluación · {exam.title}</h2>
@@ -354,8 +361,8 @@ function ReferenceViewerDialog({ open, close, exam, initialQuestionId }: {
       ) : (
         <Notice>Esta evaluación aún no tiene imágenes o archivo de referencia cargado en Configuración.</Notice>
       )}
-    </div>
-  </dialog>
+    </section>
+  </div>
 }
 
 export function Submissions() {
