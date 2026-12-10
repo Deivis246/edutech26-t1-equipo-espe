@@ -41,14 +41,24 @@ def finding_rows(db, assessment_id, *, eligible=False):
     return db.execute(query.order_by(Finding.finding_type, Submission.student_id, Finding.id)).all()
 
 
-def finding_view(finding, analysis, submission, concept):
+def finding_view(finding, analysis, submission, concept, assessment=None):
+    if concept.id == "general":
+        label = "Causa por confirmar"
+    elif concept.id == "comprension_teorica" and assessment is not None:
+        label = f"Deficiencia en: {assessment.topic}"
+    else:
+        label = f"Posible dificultad: {concept.name}"
+    resources = resources_for(concept.id)
+    if concept.id == "comprension_teorica" and assessment is not None and not resources:
+        query = f"{assessment.topic} {assessment.subject}".strip()
+        resources = [resource_search("video", query), resource_search("lesson", query)]
     return FindingView(
         id=finding.id, analysis_id=finding.analysis_id, student_id=submission.student_id,
         finding_type=finding.finding_type, concept_id=finding.concept_id,
-        label="Causa por confirmar" if concept.id == "general" else f"Posible dificultad: {concept.name}",
+        label=label,
         evidence=FindingEvidence(question_id=analysis.question_id, step=finding.step,
                                  observed_issue=finding.observed_issue),
-        resources=resources_for(concept.id),
+        resources=resources,
         relationship=finding.relationship, confidence=finding.confidence,
         verification_activity=finding.verification_activity, status=finding.status,
         teacher_note=finding.teacher_note, decided_at=finding.decided_at,
@@ -57,8 +67,8 @@ def finding_view(finding, analysis, submission, concept):
 
 @router.get("/assessments/{id}/findings", response_model=list[FindingView])
 def list_findings(id: UUID, db: DB):
-    get_or_404(db, Assessment, id)
-    return [finding_view(*row) for row in finding_rows(db, id)]
+    assessment = get_or_404(db, Assessment, id)
+    return [finding_view(*row, assessment=assessment) for row in finding_rows(db, id)]
 
 
 def findings_by_concept(db, assessment_id):
@@ -79,6 +89,7 @@ def write_members(db, group, student_ids):
 
 
 def sync_groups(db, assessment_id):
+    assessment = db.get(Assessment, assessment_id)
     findings = findings_by_concept(db, assessment_id)
     existing = {group.skill_id: group for group in db.scalars(
         select(Group).where(Group.assessment_id == assessment_id)
@@ -90,8 +101,9 @@ def sync_groups(db, assessment_id):
         if len(supported) < 2 and group is None:
             continue
         if group is None:
+            group_topic = assessment.topic if (skill == "comprension_teorica" and assessment is not None) else evidence[0][3].name
             group = Group(assessment_id=assessment_id, skill_id=skill,
-                          label=f"Refuerzo · {evidence[0][3].name}")
+                          label=f"Refuerzo · {group_topic}")
             db.add(group)
             db.flush()
         current = set(group_members(db, group.id))
@@ -249,8 +261,12 @@ def recommendation_view(db, item, group, *, concept=None, evidence=None):
     suggested_kind = meta.get("resource_kind")
     if suggested_kind and not any(resource.kind == suggested_kind for resource in resources):
         resources.insert(0, resource_search(suggested_kind, meta["resource_query"]))
+    if concept.id == "comprension_teorica" and meta.get("resource_query"):
+        for kind in ("video", "lesson", "course"):
+            if not any(resource.kind == kind for resource in resources):
+                resources.append(resource_search(kind, meta["resource_query"]))
     return RecommendationView(id=item.id, group_id=item.group_id, skill=group.skill_id,
-                              topic=item.title if source in {"gemini", "teacher"} else concept.name,
+                              topic=item.title if source in {"gemini", "teacher"} or concept.id == "comprension_teorica" else concept.name,
                               title=item.title, objective=item.objective, activity=item.activity, rationale=item.rationale,
                               evidence=list(observations.values()), resources=resources, source=source,
                               can_regenerate=can_regenerate(item, concept),
@@ -306,12 +322,14 @@ def generate_recommendations(settings, assessment_id):
                 item.title, item.objective, item.rationale, item.activity = advice.topic, advice.objective, advice.rationale, advice.activity
                 item.study_meta = {"source": source, "resource_kind": advice.resource_kind, "resource_query": advice.resource_query}
             else:
-                item.title = f"Refuerzo de {concept.name.lower()}"
+                topic_query = f"{assessment.topic} {assessment.subject}".strip() if concept.id == "comprension_teorica" else concept.name
+                topic_label = assessment.topic if concept.id == "comprension_teorica" else concept.name
+                item.title = f"Refuerzo de {topic_label.lower()}"
                 item.objective = concept.description
                 item.rationale = context["errores_observados"][0]
                 item.activity = ("Empieza por un video, una lección o un curso del tema. Fíjate en cómo explica el paso "
                                  "señalado y comprueba lo aprendido con un ejemplo diferente.")
-                item.study_meta = {"source": "local", "resource_kind": "lesson", "resource_query": concept.name}
+                item.study_meta = {"source": "local", "resource_kind": "lesson", "resource_query": topic_query}
             db.add(item)
         db.flush()
         return list_recommendations(assessment_id, db)

@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 
 from . import provider
 from .grading import MATH_ERRORS, Grade, lines, normalize_math_notation, polynomial
-from .models import Analysis, Concept, ConceptRelation, Finding, Question
+from .models import Analysis, Assessment, Concept, ConceptRelation, Finding, Question
 from .schemas import FindingProposal
 
 
@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 FRACTION_SUM = re.compile(r"^(\d+)/(\d+)\+(\d+)/(\d+)=(\d+)/(\d+)$")
 PERFECT_SQUARE_SKILL = "trinomio_cuadrado_perfecto"
 POWERS_SKILL = "propiedades_potencias"
+THEORETICAL_SKILL = "comprension_teorica"
 CONJUGATE_PRODUCT = re.compile(r"\(x[+-]\d+(?:\.\d+)?\)\*?\(x[+-]\d+(?:\.\d+)?\)")
 FINDING_ERROR_CATEGORIES = {"resultado_no_equivalente", "procedimiento_incompleto"}
 
@@ -123,9 +124,37 @@ def powers_finding(question, text, error_category):
     )
 
 
-def _local_rule_proposals(observations, targets, catalog):
+def theoretical_finding(question, text, error_category, assessment=None):
+    if question.question_type != "theoretical":
+        return None
+    student_lines = lines(text)
+    if not student_lines:
+        return None
+    topic_label = (assessment.topic if assessment and assessment.topic else "").strip() or question.statement[:80]
+    concept_id = question.skill if question.skill != "general" else THEORETICAL_SKILL
+    if error_category == "procedimiento_incompleto":
+        issue = (f"La respuesta sobre «{topic_label}» está incompleta frente a los conceptos clave esperados. "
+                 "Conviene reforzar la explicación completa del tema y sus ideas principales.")
+    else:
+        issue = (f"Deficiencia conceptual detectada en «{topic_label}»: la respuesta escrita no coincide con los "
+                 "elementos esperados en la rúbrica. Conviene repasar la definición y fundamentos del tema.")
+    return FindingProposal(
+        question_id=question.id, concept_id=concept_id, step=" ".join(student_lines)[:500],
+        observed_issue=issue, confidence=0.85, finding_type="expected_skill_gap",
+    )
+
+
+def _local_rule_proposals(observations, targets, catalog, assessments_by_id=None):
     proposals = []
+    assessments_by_id = assessments_by_id or {}
     for question, text, result in observations:
+        if question.question_type == "theoretical":
+            t_finding = theoretical_finding(
+                question, text, result.error_category, assessments_by_id.get(question.assessment_id)
+            )
+            if t_finding is not None and t_finding.concept_id in catalog[question.skill]:
+                proposals.append(t_finding)
+                continue
         allowed = catalog[question.skill]
         target = targets.get(question.skill)
         if target and question.skill != "general":
@@ -176,6 +205,9 @@ def extra_candidates(settings, session, observations, *, local_only=False):
                 if concept.id != "general":
                     catalog[question.skill].setdefault(concept.id, ("catalog_candidate", concept))
 
+    assessment_ids = {q.assessment_id for q, _, _ in observations}
+    assessments_by_id = {a.id: a for a in session.scalars(select(Assessment).where(Assessment.id.in_(assessment_ids)))} if assessment_ids else {}
+
     proposals = []
     remaining = []
     for question, text, result in observations:
@@ -190,7 +222,7 @@ def extra_candidates(settings, session, observations, *, local_only=False):
             remaining.append((question, text, result))
     use_local_only = local_only or (settings.demo_mock_ai and (settings.app_env == "test" or not settings.has_text_ai))
     if use_local_only:
-        proposals.extend(_local_rule_proposals(remaining, targets, catalog))
+        proposals.extend(_local_rule_proposals(remaining, targets, catalog, assessments_by_id))
     else:
         payload = []
         for question, text, result in remaining:

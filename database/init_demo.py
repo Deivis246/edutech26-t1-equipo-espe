@@ -72,6 +72,10 @@ CONCEPTS = [
      "Resuelve dos ejercicios combinados de potencias indicando qué propiedad aplicas en cada paso.",
      ["Multiplica los exponentes al multiplicar potencias de igual base en vez de sumarlos.",
       "Confunde a^n con a · n (por ejemplo 3² = 6)."]),
+    ("comprension_teorica", "Dominio conceptual del tema evaluado",
+     "Explicar con precisión los conceptos clave, causas o procesos solicitados en el tema.",
+     "Redacta un esquema o resumen con los puntos esenciales del tema y compáralo con la respuesta esperada.",
+     ["Omite conceptos clave del tema o presenta definiciones imprecisas."]),
 ]
 
 RELATIONS = [

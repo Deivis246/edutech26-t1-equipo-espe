@@ -388,6 +388,32 @@ export function Submissions() {
   function sendToRegrade() {
     gradeBatch.mutate({ path: `/assessments/${exam.id}/regrade` }, { onSuccess: () => setGradeSent(true) })
   }
+  function exportExcel() {
+    const courseStudents = [...(students.data ?? [])].sort((a, b) => a.display_name.localeCompare(b.display_name, 'es'))
+    const byStudent = new Map(items.map(item => [item.student_id, item]))
+    const maxScale = exam.grade_scale ?? exam.questions.reduce((sum, q) => sum + q.max_score, 0)
+    const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const stateLabel: Record<string, string> = {
+      completed: 'Calificada', needs_review: 'Por revisar', processing: 'Procesando', pending: 'En espera', failed: 'Error',
+    }
+    const rowsHtml = courseStudents.map(student => {
+      const sub = byStudent.get(student.id)
+      const score = sub?.total_score != null ? number.format(sub.total_score) : '—'
+      const status = sub ? (stateLabel[sub.processing_status] ?? sub.processing_status) : 'Sin entrega'
+      return `<tr><td>${esc(student.display_name)}</td><td>${esc(status)}</td><td>${esc(score)}</td><td>${esc(number.format(sub?.max_score ?? maxScale))}</td></tr>`
+    }).join('')
+    const html = `<html><head><meta charset="UTF-8" /></head><body><table border="1"><thead><tr><th>Estudiante</th><th>Estado</th><th>Nota</th><th>Sobre</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`
+    const blob = new Blob(['\uFEFF', html], { type: 'application/vnd.ms-excel;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const slug = exam.title.toLowerCase().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'evaluacion'
+    link.href = url
+    link.download = `notas_${slug}.xls`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
   if (uploadMode !== 'list' && students.data && submissions.data) return <div className="stack exam-tab-viewport">
     <button type="button" className="back-link button-plain" onClick={() => setUploadMode('list')}>
       <Icon name="caret-left" /> Volver a entregas
@@ -415,6 +441,9 @@ export function Submissions() {
           ? `Archivos recibidos: ${uploadedCount} de ${studentCount} estudiantes · Quienes no tengan archivo quedan pendientes.`
           : 'Sube los archivos disponibles y manda a calificar cuando quieras.'}
         action={<div className="actions actions-nowrap">
+          <button type="button" className="button button-secondary" disabled={!students.data?.length} onClick={exportExcel}>
+            <Icon name="file-xls" />Exportar Excel
+          </button>
           <button type="button" className="button button-secondary" onClick={() => setRefOpen(true)}>
             <Icon name="image" />Ver referencia
           </button>

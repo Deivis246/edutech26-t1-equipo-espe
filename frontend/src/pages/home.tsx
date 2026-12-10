@@ -180,6 +180,14 @@ export function Assessments() {
   </div>
 }
 
+function maskStudentName(name: string) {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(part => (part.length <= 2 ? `${part[0]}*` : `${part[0]}${'*'.repeat(Math.min(part.length - 1, 5))}`))
+    .join(' ')
+}
+
 function CourseDetailPanel({ course, pending, onEdit, onDelete }: {
   course: Course; pending: boolean; onEdit: () => void; onDelete: () => void
 }) {
@@ -188,6 +196,7 @@ function CourseDetailPanel({ course, pending, onEdit, onDelete }: {
   const [gradeStudent, setGradeStudent] = useState<Student | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null)
   const [feedback, setFeedback] = useState('')
+  const [showNames, setShowNames] = useState(false)
   const save = useSave([keys.students(course.id), keys.courseGroups(course.id), ['student-overview']])
   const editing = editor && editor !== 'create' ? editor : undefined
   const busy = pending || save.isPending
@@ -231,9 +240,14 @@ function CourseDetailPanel({ course, pending, onEdit, onDelete }: {
       </div>} />
     <div className="compact-toolbar">
       <h3>Estudiantes{students.data ? ` (${students.data.length})` : ''}</h3>
-      {!editor && <button type="button" className="button button-secondary" disabled={busy} onClick={() => openEditor('create')}>
-        <Icon name="user-plus" />Añadir estudiante
-      </button>}
+      <div className="actions">
+        <button type="button" className="button button-secondary" onClick={() => setShowNames(prev => !prev)}>
+          <Icon name={showNames ? 'eye-slash' : 'eye'} />{showNames ? 'Censurar nombres' : 'Mostrar nombres'}
+        </button>
+        {!editor && <button type="button" className="button button-secondary" disabled={busy} onClick={() => openEditor('create')}>
+          <Icon name="user-plus" />Añadir estudiante
+        </button>}
+      </div>
     </div>
     <ErrorBox error={students.error ?? (editor ? null : save.error)} />
     {feedback && <Notice tone="success">{feedback}</Notice>}
@@ -258,9 +272,10 @@ function CourseDetailPanel({ course, pending, onEdit, onDelete }: {
     {students.isPending ? <Loading /> : students.data?.length
       ? <ul className="compact-list course-student-list viewport-panel-scroll">{students.data.map(student => {
         const statusAction = student.active ? 'Desactivar' : 'Reactivar'
+        const visibleName = showNames ? student.display_name : maskStudentName(student.display_name)
         return <li key={student.id}>
           <span className="course-student-name">
-            <Icon name="user-circle" />{student.display_name}
+            <Icon name="user-circle" />{visibleName}
             <Badge status={student.active ? 'active' : 'inactive'} />
           </span>
           <div className="actions">
